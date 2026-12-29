@@ -1,0 +1,6 @@
+Package {
+    name: "pump_fault"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [Dep { name: "marrow", caps: [] }, Dep { name: "wire", caps: [] }]
+}

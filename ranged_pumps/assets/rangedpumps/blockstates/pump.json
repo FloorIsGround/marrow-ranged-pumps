@@ -1,0 +1,5 @@
+{
+  "variants": {
+    "": { "model": "rangedpumps:block/pump" }
+  }
+}

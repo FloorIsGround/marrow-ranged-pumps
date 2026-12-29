@@ -1,0 +1,175 @@
+namespace ranged_pumps
+
+// Absolute time while loaded. On chunk unload the same field holds the
+// remaining delay, so elapsed time outside the world cannot buy progress.
+// Copy is intentional. Port transactions are prepared against a local
+// snapshot and committed to the map only after the host accepts the reply.
+@derive(Copy, Eq)
+pub struct Machine {
+    pub id: u64
+    pub pump: Pump
+    pub scan_at: u64
+    pub push_at: u64
+    pub paused: bool
+    pub waiting: Option<ChunkKey>
+    pub ports: bool
+    pub reason: Gate
+    pub observed_seq: u64
+}
+
+pub fn Machine.new(id: u64, at: Pos, now: u64) -> Machine {
+    Machine {
+        id, pump: Pump.new(at), scan_at: now + 1u64, push_at: 0u64,
+        paused: false, waiting: .None, ports: false, reason: .Ready, observed_seq: 0u64,
+    }
+}
+
+/// Return the next phase-aligned opportunity, including now if it matches.
+/// Waiting on redstone, space or FE never replays skipped operations.
+pub fn next_phase(due: u64, now: u64, interval: u64) -> u64 {
+    if now <= due { return due }
+    let rem = (now - due) % interval
+    if rem == 0u64 { now } else { now + interval - rem }
+}
+
+pub fn Machine.delay(m: Machine, now: u64, period: u64) -> u64 {
+    if m.paused { return m.scan_at }
+    next_phase(m.scan_at, now + 1u64, period) - now
+}
+
+pub fn Machine.pause(mut m: Machine, now: u64, period: u64) {
+    if m.paused { return }
+    m.scan_at = m.delay(now, period)
+    m.paused = true
+    m.push_at = 0u64
+}
+
+pub fn Machine.resume(mut m: Machine, now: u64) {
+    if !m.paused { return }
+    m.paused = false
+    m.scan_at += now
+    if m.pump.amount > 0i64 { m.push_at = now + 1u64 }
+}
+
+pub fn Machine.deadline(m: Machine) -> Option<u64> {
+    if m.paused { return .None }
+    if m.reason != .Ready || m.waiting.is_some() {
+        if m.push_at != 0u64 && m.pump.amount > 0i64 { return .Some(m.push_at) }
+        return .None
+    }
+    if m.push_at != 0u64 && m.pump.amount > 0i64 {
+        return .Some(std.num.min(m.push_at, m.scan_at))
+    }
+    .Some(m.scan_at)
+}
+
+pub struct Schedule {
+    pub now: u64
+    pub serial: u64
+    pub queue: Calendar
+    pub remote: Deadlines
+    pub due: Vec<Appointment>
+    pub nodes: Map<u64, Machine>
+    pub positions: Map<Pos, u64>
+    pub owners: Map<ChunkKey, Set<u64>>
+    pub targets: Map<ChunkKey, Set<u64>>
+}
+
+pub fn Schedule.new() -> Schedule {
+    Schedule {
+        now: 0u64, serial: 0u64, queue: Calendar.new(), remote: Deadlines.new(), due: Vec.new<Appointment>(),
+        nodes: Map.new<u64, Machine>(), positions: Map.new<Pos, u64>(),
+        owners: Map.new<ChunkKey, Set<u64>>(), targets: Map.new<ChunkKey, Set<u64>>(),
+    }
+}
+
+priv fn add_index(mut index: Map<ChunkKey, Set<u64>>, key: ChunkKey, id: u64) {
+    let ids = index.remove(key) ?? Set.new<u64>()
+    let _ = ids.insert(id)
+    let _ = index.insert(key, move ids)
+}
+
+priv fn drop_index(mut index: Map<ChunkKey, Set<u64>>, key: ChunkKey, id: u64) {
+    let .Some(ids) = index.remove(key) else { return }
+    let _ = ids.remove(id)
+    if !ids.is_empty() { let _ = index.insert(key, move ids) }
+}
+
+pub fn Schedule.find(s: Schedule, pos: Pos) -> Option<Machine> {
+    let .Some(id) = s.positions.lookup(pos) else { return .None }
+    s.nodes.lookup(id)
+}
+
+pub fn Schedule.add(mut s: Schedule, pos: Pos) -> Machine {
+    if s.find(pos) is .Some(existing) { return existing }
+    s.serial += 1u64
+    let m = Machine.new(s.serial, pos, s.now)
+    let _ = s.positions.insert(pos, m.id)
+    let _ = s.nodes.insert(m.id, m)
+    add_index(mut s.owners, pos.chunk(), m.id)
+    s.arm(m, m.scan_at)
+    m
+}
+
+pub fn Schedule.remove(mut s: Schedule, pos: Pos) -> Option<Machine> {
+    let .Some(id) = s.positions.remove(pos) else { return .None }
+    let .Some(m) = s.nodes.remove(id) else { return .None }
+    s.disarm(id)
+    drop_index(mut s.owners, pos.chunk(), id)
+    if m.waiting is .Some(key) { drop_index(mut s.targets, key, id) }
+    .Some(m)
+}
+
+pub fn Schedule.park_target(mut s: Schedule, mut m: Machine, key: ChunkKey) {
+    if m.waiting == .Some(key) { return }
+    s.leave_target(mut m)
+    m.waiting = .Some(key)
+    add_index(mut s.targets, key, m.id)
+}
+
+pub fn Schedule.leave_target(mut s: Schedule, mut m: Machine) {
+    if m.waiting is .Some(key) {
+        drop_index(mut s.targets, key, m.id)
+        m.waiting = .None
+    }
+}
+
+pub fn Schedule.store(mut s: Schedule, m: Machine) {
+    let _ = s.nodes.insert(m.id, m)
+}
+
+pub fn Schedule.arm(mut s: Schedule, m: Machine, tick: u64) {
+    if m.paused { return }
+    let key = m.pump.at.chunk()
+    if s.remote.enabled {
+        s.remote.book(Appointment { id: m.id, due: tick, key }, s.now)
+    } else {
+        s.queue.book(m.id, tick, key)
+    }
+}
+
+priv fn Schedule.disarm(mut s: Schedule, id: u64) {
+    if s.remote.enabled { s.remote.cancel(id, s.now) } else { s.queue.remove(id) }
+}
+
+pub fn Schedule.finish(mut s: Schedule, m: Machine) {
+    s.store(m)
+    if m.deadline() is .Some(tick) {
+        s.arm(m, tick)
+    } else {
+        s.disarm(m.id)
+    }
+}
+
+pub fn Schedule.wake(mut s: Schedule, m: Machine) {
+    s.arm(m, s.now + 1u64)
+}
+
+pub fn Schedule.begin(mut s: Schedule, running: bool, budget: u64) -> u64 {
+    s.due.clear()
+    if !running { return 0u64 }
+    s.now += 1u64
+    if s.remote.enabled { return s.remote.advance(s.now, budget) }
+    if s.queue.is_empty() { return 0u64 }
+    s.queue.take_due(s.now, budget, mut s.due)
+}

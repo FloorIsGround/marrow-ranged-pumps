@@ -1,0 +1,46 @@
+namespace pump_peer
+
+// Observe (never retain) the remote chunk in the lifecycle scenario.
+pub fn on_chunk_unload() needs { marrow.Core } {
+    let e = marrow.Core.event_context()
+    if e.dim == 0 && e.cx == 512 && e.cz == 512 {
+        marrow.Core.log(.Info, "PUMP_OBSERVED_UNLOAD")
+    }
+}
+
+pub fn on_chunk_load() needs { marrow.Core } {
+    let e = marrow.Core.event_context()
+    if e.dim == 0 && e.cx == 512 && e.cz == 512 {
+        marrow.Core.log(.Info, "PUMP_OBSERVED_LOAD")
+    }
+}
+
+priv fn observe_remote(mut t: Test) needs { marrow.Core, marrow.WorldRead } {
+    if t.watch == 3u32 { return }
+    if !marrow.WorldRead.is_loaded(0, 512, 512) {
+        if t.watch == 1u32 {
+            t.watch = 2u32
+            marrow.Core.log(.Info, "PUMP_OWNER_ABSENT")
+        }
+        return
+    }
+    if t.watch == 1u32 { return }
+    if !at(8200, -61, 8200, "rangedpumps:pump") { return }
+    let page = [marrow.port_slot_view_empty()]
+    if marrow.WorldRead.port_slots_query(0, 8200, -61, 8200, prim.FACE_UP, LIQ, 0u32, mut page) != 1u32 {
+        return
+    }
+    if page[0u64].amount != VOL || page[0u64].capacity != VOL ||
+        page[0u64].resource_hash != prim.id_hash_full("minecraft:water") { return }
+    if marrow.WorldRead.port_query_neighbor(0, 8200, -60, 8200, prim.FACE_DOWN, FE).present {
+        fail_test(mut t, "free energy mode exposed a battery")
+        return
+    }
+    if t.watch == 0u32 {
+        t.watch = 1u32
+        marrow.Core.log(.Info, "PUMP_OWNER_FULL")
+    } else {
+        t.watch = 3u32
+        marrow.Core.log(.Info, "PUMP_OWNER_RESTORED")
+    }
+}

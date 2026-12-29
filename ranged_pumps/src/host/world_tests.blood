@@ -1,0 +1,514 @@
+namespace ranged_pumps
+
+priv fn fixture(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, a: Pos, bottom: i32) {
+    let info = marrow.world_info_empty()
+    info.min_y = bottom
+    info.height = 384i32
+    marrow.sim_set_world_info(s, a.dim, info)
+    let key = a.chunk()
+    marrow.sim_set_chunk_loaded(s, a.dim, key.cx, key.cz, true)
+    marrow.sim_register_block_state(s, 1u32, "minecraft:stone", true, 0u32, 1.5f32, [])
+    marrow.sim_register_block_state(s, 2u32, PUMP_ID, true, 0u32, 1.9f32, [])
+    let liquid = marrow.BLOCK_FLUID_ANY | marrow.BLOCK_FLUID_SOURCE
+    marrow.sim_register_block_state(s, 3u32, "minecraft:water[level=0]", true, liquid | marrow.BLOCK_FLUID_WATER, 0.0f32, [])
+    marrow.sim_register_block_state(s, 4u32, "minecraft:lava[level=0]", true, liquid | marrow.BLOCK_FLUID_LAVA, 0.0f32, [])
+    marrow.sim_register_block_state(s, 5u32, "minecraft:water[level=2]", false, marrow.BLOCK_FLUID_ANY | marrow.BLOCK_FLUID_WATER, 0.0f32, [])
+    marrow.sim_register_block_state(s, 6u32, "minecraft:oak_slab[waterlogged=true]", false, liquid | marrow.BLOCK_FLUID_WATER, 1.0f32, [])
+    marrow.sim_register_block_state(s, 7u32, "minecraft:andesite", true, 0u32, 1.5f32, [])
+    marrow.sim_set_fluid_block(s, prim.id_hash_full("minecraft:water"), 3u32, prim.id_hash_full("minecraft:water_bucket"))
+    marrow.sim_set_fluid_block(s, prim.id_hash_full("minecraft:lava"), 4u32, prim.id_hash_full("minecraft:lava_bucket"))
+}
+
+priv fn machine(a: Pos) -> Machine needs { marrow.Core } {
+    let .Some(lease) = claim() else {
+        assert false
+        return Machine.new(0u64, a, 0u64)
+    }
+    defer marrow.state_release<World>(move lease)
+    let .Some(m) = lease.value.machines.find(a) else {
+        assert false
+        return Machine.new(0u64, a, 0u64)
+    }
+    m
+}
+
+priv fn nozzle() -> Pos { Pos { dim: 0i32, x: 8i32, y: -60i32, z: 8i32 } }
+
+priv fn request(a: Pos, domain: u64, op: u8, hash: u64, amount: i64, simulate: bool) -> marrow.PortIoRequest {
+    let r = marrow.port_io_request_empty()
+    r.dim = a.dim
+    r.x = a.x
+    r.y = a.y
+    r.z = a.z
+    r.face = prim.FACE_NONE
+    r.query_face = prim.FACE_EAST
+    r.op = op
+    r.domain = domain
+    r.resource_hash = hash
+    r.amount = amount
+    r.simulate = simulate
+    r
+}
+
+priv fn io(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, r: marrow.PortIoRequest) -> i64
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    marrow.sim_set_port_io_request(s, .Some(r))
+    on_port_io()
+    let .Some(reply) = marrow.sim_take_port_io_reply(s) else { return -1i64 }
+    reply.amount_or_total
+}
+
+priv fn event_at(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, a: Pos) {
+    let e = marrow.event_context_empty()
+    e.dim = a.dim
+    e.x = a.x
+    e.y = a.y
+    e.z = a.z
+    e.cx = a.chunk().cx
+    e.cz = a.chunk().cz
+    e.block_hash = prim.id_hash_full(PUMP_ID)
+    e.player_id = 1u32
+    marrow.sim_set_event_context(s, e)
+}
+
+priv fn run_ticks(n: u64) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    for _ in 0u64..n { on_server_tick() }
+}
+
+test "SimHost no work on dry run, insufficient charge, or a frozen tick" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(a.dim, a.x, a.y, a.z, 2u32)
+        marrow.WorldWrite.set_block(a.dim, a.x, a.y - 1i32, a.z, 3u32)
+        on_block_place()
+        run_ticks(2u64)
+        assert machine(a).reason == .Energy && machine(a).ports
+        assert BUCKET == marrow.PORT_FLUID_UNITS_PER_BUCKET && PER_MB == marrow.PORT_FLUID_UNITS_PER_MB
+        let req = request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 50000i64, true)
+        assert io(s, req) == 32000i64 && machine(a).pump.energy == 0i64
+        req.simulate = false
+        req.amount = 99i64
+        assert io(s, req) == 99i64
+        run_ticks(12u64)
+        assert machine(a).pump.energy == 99i64 && machine(a).reason == .Energy
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 3u32
+        let ts = marrow.server_tick_state_default()
+        ts.runs_normally = false
+        ts.frozen = true
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        req.amount = 1i64
+        assert io(s, req) == 1i64
+        let held = machine(a)
+        run_ticks(35u64)
+        assert machine(a) == held
+        ts.runs_normally = true
+        ts.stepping = true
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        run_ticks(3u64)
+        assert machine(a).pump.amount == BUCKET && machine(a).pump.energy == 0i64
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 1u32
+        let out = request(a, marrow.PORT_DOMAIN_FLUID, marrow.PORT_IO_OP_EXTRACT, prim.id_hash_full("minecraft:water"), 82i64, false)
+        assert io(s, out) == 82i64 && machine(a).pump.amount == BUCKET - 82i64
+        out.meta_id = 12u32
+        assert io(s, out) == 0i64 && machine(a).pump.amount == BUCKET - 82i64
+        out.meta_id = 0u32
+        out.op = marrow.PORT_IO_OP_INSERT
+        assert io(s, out) == 0i64
+    }
+}
+
+test "SimHost ignores flowing and waterlogged states and skips a second fluid" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        marrow.Save.cfg_set("speed", "1")
+        marrow.Save.cfg_set("blockIdToReplaceLiquidsWith", "minecraft:andesite")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -61, 8, 5u32)
+        marrow.WorldWrite.set_block(0, 8, -62, 8, 6u32)
+        marrow.WorldWrite.set_block(0, 8, -63, 8, 4u32)
+        marrow.WorldWrite.set_block(0, 8, -64, 8, 3u32)
+        on_block_place()
+        run_ticks(4u64)
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 5u32
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 6u32
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 7u32
+        assert marrow.WorldRead.get_block(0, 8, -64, 8) == 3u32
+        let p = machine(a).pump
+        assert p.fluid == prim.id_hash_full("minecraft:lava") && p.amount == BUCKET
+        assert p.cursor.target(a) == Pos { dim: 0, x: 7, y: -61, z: 7 }
+    }
+}
+
+test "chunk unload suspends phase, target unload parks the same cell, and no tickets are acquired" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: -1, x: 0, y: 1, z: 0 }
+    fixture(s, a, 0i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(-1, 0, 1, 0, 2u32)
+        marrow.WorldWrite.set_block(-1, 0, 0, 0, 4u32)
+        on_block_place()
+        run_ticks(4u64)
+        assert machine(a).pump.amount == BUCKET
+        let cursor = machine(a).pump.cursor
+        assert cursor.target(a) == Pos { dim: -1, x: -1, y: 0, z: -1 }
+        on_chunk_unload()
+        marrow.sim_set_chunk_loaded(s, -1, 0, 0, false)
+        assert machine(a).paused && !machine(a).ports && machine(a).scan_at == 5u64
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(-1, 0, 1, 0, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID)).is_none()
+        run_ticks(100u64)
+        assert machine(a).pump.cursor == cursor
+        marrow.sim_set_chunk_loaded(s, -1, 0, 0, true)
+        on_chunk_load()
+        run_ticks(4u64)
+        assert machine(a).pump.cursor == cursor && machine(a).waiting.is_none()
+        run_ticks(1u64)
+        assert machine(a).waiting == .Some(ChunkKey { dim: -1, cx: -1, cz: -1 })
+        run_ticks(50u64)
+        assert machine(a).pump.cursor == cursor && machine(a).pump.amount == BUCKET
+        assert marrow.sim_ticking_chunk_ticket_count(s) == 0u64
+        marrow.sim_set_chunk_loaded(s, -1, -1, -1, true)
+        marrow.WorldWrite.set_block(-1, -1, 0, -1, 4u32)
+        event_at(s, cursor.target(a))
+        on_chunk_load()
+        run_ticks(1u64)
+        assert machine(a).pump.amount == BUCKET + BUCKET
+        assert marrow.WorldRead.get_block(-1, -1, 0, -1) == 1u32
+        assert machine(a).waiting.is_none() && machine(a).pump.cursor.edge_index == 1u32
+        assert marrow.sim_ticking_chunk_ticket_count(s) == 0u64
+    }
+}
+
+test "save, read failure, fresh world instance and hot state reload retain the exact cursor and fractional units" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -61, 8, 3u32)
+        marrow.WorldWrite.set_block(0, 8, -62, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        assert io(s, request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 232i64, false)) == 232i64
+        run_ticks(10u64)
+        assert io(s, request(a, marrow.PORT_DOMAIN_FLUID, marrow.PORT_IO_OP_EXTRACT, prim.id_hash_full("minecraft:water"), 1i64, false)) == 1i64
+        let saved = machine(a).pump
+        assert saved.amount == BUCKET - 1i64 && saved.energy == 132i64
+        on_world_save()
+        on_shutdown()
+        marrow.sim_fail_save_reads(s, 0u16, 1u16)
+        on_world_load()
+        on_world_save()
+        run_ticks(1u64)
+        assert machine(a).pump == saved
+        let hot = on_state_save()
+        assert !hot.is_empty()
+        on_state_load(hot.view_of())
+        run_ticks(4u64)
+        assert machine(a).pump == saved && marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
+        run_ticks(1u64)
+        assert machine(a).pump.energy == 32i64 && machine(a).pump.amount == BUCKET + BUCKET - 1i64
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 1u32
+        on_world_save()
+        on_world_load()
+        assert machine(a).pump.energy == 32i64
+    }
+}
+
+test "do not overwrite a damaged snapshot or install half of one" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    let sched = Schedule.new()
+    let _ = sched.add(a)
+    let bytes = snapshot(sched, Settings.defaults())
+    assert restore(bytes.view_of(), Settings.defaults()).is_some()
+    for n in 0u64..bytes.len() {
+        assert restore(bytes.view_of()[0u64..n], Settings.defaults()).is_none()
+    }
+    bytes[bytes.len() - 1u64] = bytes[bytes.len() - 1u64] ^ 1u8
+    assert restore(bytes.view_of(), Settings.defaults()).is_none()
+    provide { marrow.SimHost(s) } {
+        assert marrow.Save.save_blob(save_key(), bytes.view_of())
+        on_world_load()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        run_ticks(5u64)
+        on_world_save()
+        on_shutdown()
+        let copy = Vec.filled<u8>(bytes.len(), 0u8)
+        assert marrow.Save.load_blob(save_key(), mut copy.view_of_mut()) == bytes.len().to_i64()
+        assert copy == bytes
+    }
+}
+
+test "a full pump sleeps until space opens, and a smaller config never deletes stored liquid" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("speed", "1")
+        marrow.Save.cfg_set("tankCapacity", "2000")
+        marrow.Save.cfg_set("useEnergy", "false")
+        marrow.Save.cfg_set("replaceLiquidWithBlock", "false")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        for n in 1u64..5u64 {
+            marrow.WorldWrite.set_block(0, 8, -60i32 - n.to_i32(), 8, 3u32)
+        }
+        on_block_place()
+        run_ticks(5u64)
+        let full = machine(a)
+        assert full.reason == .Full && full.pump.amount == BUCKET * 2i64
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 0u32
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 3u32
+        marrow.Save.cfg_set("tankCapacity", "1000")
+        on_config_reload()
+        run_ticks(3u64)
+        assert machine(a).pump == full.pump
+        let out = request(a, marrow.PORT_DOMAIN_FLUID, marrow.PORT_IO_OP_EXTRACT, prim.id_hash_full("minecraft:water"), BUCKET, false)
+        assert io(s, out) == BUCKET
+        run_ticks(3u64)
+        assert machine(a).reason == .Full && machine(a).pump.amount == BUCKET
+        assert io(s, out) == BUCKET
+        run_ticks(1u64)
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 0u32 && machine(a).pump.amount == BUCKET
+        let .Some(lease) = claim() else {
+            assert false
+            return
+        }
+        assert lease.value.machines.queue.len() <= 1u64
+        marrow.state_release<World>(move lease)
+        run_ticks(2u64)
+        let .Some(after) = claim() else {
+            assert false
+            return
+        }
+        assert after.value.machines.queue.is_empty()
+        marrow.state_release<World>(move after)
+    }
+}
+
+priv layer RefuseChanges: marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn set_block_flags(_dim: i32, _x: i32, _y: i32, _z: i32, _state_id: u32, _flags: u32) -> bool { false }
+    ..
+}
+
+test "failed world write does not cost FE, advance, or grant a free bucket" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("speed", "1")
+        marrow.Save.cfg_set("energyUsagePerMove", "11")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -61, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        assert io(s, request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT,
+            marrow.PORT_ENERGY_RESOURCE_HASH, 111i64, false)) == 111i64
+        let before = machine(a).pump
+        provide { RefuseChanges } { run_ticks(5u64) }
+        assert machine(a).pump == before
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 3u32
+        run_ticks(1u64)
+        assert machine(a).pump.energy == 0i64 && machine(a).pump.amount == BUCKET
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 1u32
+    }
+}
+
+test "two simultaneous drains cannot double spend a source" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    let b = Pos { dim: a.dim, x: a.x + 1, y: a.y, z: a.z + 1 }
+    fixture(s, a, -61i32)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        marrow.Save.cfg_set("speed", "1")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(b.dim, b.x, b.y, b.z, 2u32)
+        event_at(s, b)
+        on_block_place()
+        run_ticks(1u64)
+        assert machine(b).pump.cursor.target(b) == Pos { dim: 0, x: 8, y: -61, z: 8 }
+        marrow.WorldWrite.set_block(a.dim, a.x, a.y, a.z, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -61, 8, 3u32)
+        event_at(s, a)
+        on_block_place()
+        run_ticks(1u64)
+        assert machine(a).pump.amount + machine(b).pump.amount == BUCKET
+        assert marrow.WorldRead.get_block(0, 8, -61, 8) == 1u32
+    }
+}
+
+test "sleeping owner deleted and placed again by command has new empty ports" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        on_world_load()
+        defer on_shutdown()
+        let _ = marrow.sim_push_block_change(s, 0, 8, -60, 8, 1u32)
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        let _ = marrow.sim_push_block_change(s, 0, 8, -60, 8, 2u32)
+        on_block_place()
+        let first = machine(a).id
+        run_ticks(1u64)
+        assert machine(a).id == first && machine(a).ports
+        assert io(s, request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT,
+            marrow.PORT_ENERGY_RESOURCE_HASH, 500i64, false)) == 500i64
+        run_ticks(2u64)
+        let _ = marrow.sim_push_block_change(s, 0, 8, -60, 8, 0u32)
+        let _ = marrow.sim_push_block_change(s, 0, 8, -60, 8, 2u32)
+        run_ticks(1u64)
+        assert machine(a).id != first && machine(a).pump == Pump.new(a) && machine(a).ports
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 0u32)
+        let _ = marrow.sim_push_block_change(s, 0, 8, -60, 8, 0u32)
+        run_ticks(1u64)
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0, 8, -60, 8, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)).is_none()
+    }
+}
+
+test "an absent owner consumes no time when restoring a new server instance" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64i32)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -62, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        on_world_save()
+        run_ticks(3u64)
+        on_world_save()
+        on_shutdown()
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, false)
+        on_world_load()
+        run_ticks(70u64)
+        assert machine(a).paused && machine(a).scan_at == 5u64
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, true)
+        on_chunk_load()
+        run_ticks(4u64)
+        assert machine(a).pump.amount == 0i64
+        run_ticks(1u64)
+        assert machine(a).pump.amount == BUCKET
+    }
+}
+
+test "two waiting pumps share an early target announcement and wake when its blocks become readable" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let low = Pos { dim: -1, x: 0, y: 1, z: 0 }
+    let high = Pos { dim: -1, x: 0, y: 2, z: 0 }
+    let key = ChunkKey { dim: -1, cx: -1, cz: -1 }
+    fixture(s, low, 0)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("speed", "1")
+        marrow.Save.cfg_set("useEnergy", "false")
+        on_world_load()
+        defer on_shutdown()
+        for a in [low, high] {
+            marrow.WorldWrite.set_block(a.dim, a.x, a.y, a.z, 2u32)
+            event_at(s, a)
+            on_block_place()
+        }
+        run_ticks(4u64)
+        assert machine(low).waiting == .Some(key) && machine(high).waiting == .Some(key)
+        let first = machine(low).pump
+        let second = machine(high).pump
+        event_at(s, first.cursor.target(low))
+        on_chunk_load()
+        run_ticks(10u64)
+        assert machine(low).pump == first && machine(high).pump == second
+        assert marrow.sim_ticking_chunk_ticket_count(s) == 0u64
+        marrow.sim_set_chunk_loaded(s, -1, -1, -1, true)
+        marrow.WorldWrite.set_block(-1, -1, 0, -1, 4u32)
+        marrow.WorldWrite.set_block(-1, -1, 1, -1, 4u32)
+        run_ticks(24u64)
+        assert machine(low).pump.amount == BUCKET && machine(high).pump.amount == BUCKET
+        assert machine(low).waiting != .Some(key) && machine(high).waiting != .Some(key)
+        let .Some(lease) = claim() else {
+            assert false
+            return
+        }
+        assert !lease.value.machines.targets.contains(key)
+        marrow.state_release<World>(move lease)
+    }
+}
+
+test "stale mirror after owner unload and early reload do not advance the pending tick" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, -62, 8, 3u32)
+        on_block_place()
+        run_ticks(7u64)
+        on_chunk_unload()
+        run_ticks(80u64)
+        assert machine(a).paused && !machine(a).ports && machine(a).scan_at == 2u64
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, false)
+        on_chunk_load()
+        run_ticks(4u64)
+        assert machine(a).paused && !machine(a).ports && machine(a).scan_at == 2u64
+        let ts = marrow.server_tick_state_default()
+        ts.frozen = true
+        ts.runs_normally = false
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, true)
+        run_ticks(100u64)
+        assert machine(a).pump.amount == 0i64 && !machine(a).paused
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
+        ts.runs_normally = true
+        ts.stepping = true
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        run_ticks(1u64)
+        assert machine(a).pump.amount == 0i64 && machine(a).ports
+        run_ticks(1u64)
+        assert machine(a).pump.amount == BUCKET
+    }
+}

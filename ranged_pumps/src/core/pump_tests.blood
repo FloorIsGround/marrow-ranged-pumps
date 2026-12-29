@@ -1,0 +1,218 @@
+namespace ranged_pumps
+
+priv fn site() -> Pos { Pos { dim: -1i32, x: -17i32, y: 4i32, z: 7i32 } }
+
+test "defaults and the measured outer ring" {
+    let d = Settings.defaults()
+    assert d.range == 64u32 && d.interval == 8u64 && d.tank == 32i64 * BUCKET
+    assert d.uses_fe && d.battery == 32000i64 && d.move_fe == 0i64 && d.drain_fe == 100i64
+    assert d.replace
+    let a = site()
+    let c = Cursor.start(a)
+    for i in 0u64..17161u64 {
+        assert !c.done(a, 3i32, d)
+        if i == 16641u64 {
+            assert c.target(a) == Pos { dim: -1i32, x: -82i32, y: 3i32, z: -58i32 }
+        }
+        c.advance(a, 3i32)
+    }
+    assert c.done(a, 3i32, d) && c.ring == 66u32
+}
+
+test "vertical first through the dimension floor, then clockwise northwest corner" {
+    let a = site()
+    let c = Cursor.start(a)
+    let xs: [i32; 10] = [0, -1, 0, 1, 1, 1, 0, -1, -1, -2]
+    let zs: [i32; 10] = [0, -1, -1, -1, 0, 1, 1, 1, 0, -2]
+    for column in 0u64..10u64 {
+        for j in 0u64..4u64 {
+            let q = c.target(a)
+            assert q.x == a.x + xs[column] && q.z == a.z + zs[column]
+            assert q.y == 3i32 - j.to_i32() && q.dim == a.dim
+            c.advance(a, 0i32)
+        }
+    }
+    assert Cursor.start(a).done(a, 4i32, Settings.defaults())
+    assert a.chunk() == ChunkKey { dim: -1i32, cx: -2i32, cz: 0i32 }
+}
+
+test "spiral visits every voxel once, including negative floors" (seed: u64) {
+    let a = site()
+    let cfg = Settings.defaults()
+    cfg.range = (seed % 5u64).to_u32()
+    let floor = -1i32 - (seed % 6u64).to_i32()
+    let n = 2u64 * (cfg.range.to_u64() + 1u64) + 1u64
+    let expected = n * n * (a.y - floor).to_u64()
+    let c = Cursor.start(a)
+    let seen = Set.new<Pos>()
+    for _ in 0u64..expected {
+        let q = c.target(a)
+        assert !c.done(a, floor, cfg)
+        assert q.y >= floor && q.y < a.y && q.dim == a.dim
+        assert (q.x - a.x + (n / 2u64).to_i32()).to_u64() < n
+        assert (q.z - a.z + (n / 2u64).to_i32()).to_u64() < n
+        assert seen.insert(q)
+        c.advance(a, floor)
+    }
+    assert c.done(a, floor, cfg) && seen.len() == expected
+}
+
+test "move plus drain is atomic and only whole free buckets are eligible" {
+    let p = Pump.new(site())
+    let cfg = Settings.defaults()
+    cfg.move_fe = 7i64
+    cfg.tank = BUCKET + BUCKET / 2i64
+    assert p.transfer_fe(cfg, true, 106i64) == 106i64
+    assert p.gate(cfg, 0i32, true) == .Redstone
+    let before = p
+    let insufficient = p.plan(cfg, 11u64)
+    assert insufficient == .Wait
+    p.commit(cfg, 0i32, insufficient)
+    assert p == before
+    assert p.transfer_fe(cfg, true, 1i64) == 1i64
+    let ready = p.plan(cfg, 11u64)
+    assert ready == Plan.Collect { fluid: 11u64 }
+    p.commit(cfg, 0i32, ready)
+    assert p.energy == 0i64 && p.amount == BUCKET && p.fluid == 11u64
+    assert p.gate(cfg, 0i32, false) == .Full
+    assert p.take(12u64, 10000i64) == 0i64
+    assert p.take(11u64, 1i64) == 1i64
+    assert p.gate(cfg, 0i32, false) == .Full
+    assert p.take(11u64, BUCKET / 2i64 - 1i64) == BUCKET / 2i64 - 1i64
+    assert p.gate(cfg, 0i32, false) == .Energy
+    assert p.transfer_fe(cfg, true, std.i64.MAX) == cfg.battery
+    let incompatible = p.plan(cfg, 12u64)
+    assert incompatible == .Skip
+    p.commit(cfg, 0i32, incompatible)
+    assert p.energy == cfg.battery - 7i64 && p.amount == BUCKET / 2i64 && p.fluid == 11u64
+    assert p.take(11u64, std.i64.MAX) == BUCKET / 2i64
+    assert p.amount == 0i64 && p.fluid == 0u64
+    assert p.plan(cfg, 12u64) == Plan.Collect { fluid: 12u64 }
+}
+
+test "the 33rd source waits, disabled energy creates no exportable FE" {
+    let p = Pump.new(site())
+    let cfg = Settings.defaults()
+    cfg.uses_fe = false
+    assert p.transfer_fe(cfg, true, 500i64) == 0i64
+    for _ in 0u64..32u64 {
+        assert p.gate(cfg, -64i32, false) == .Ready
+        let plan = p.plan(cfg, 1u64)
+        p.commit(cfg, -64i32, plan)
+    }
+    assert p.gate(cfg, -64i32, false) == .Full && p.amount == 32i64 * BUCKET
+    assert p.plan(cfg, 1u64) == .Wait && p.energy == 0i64
+    assert p.transfer_fe(cfg, false, std.i64.MAX) == 0i64
+}
+
+test "conserve every droplet and FE across arbitrary operations" (seed: u64, mut t: std.Tape) {
+    let p = Pump.new(site())
+    let cfg = Settings.defaults()
+    cfg.tank = (1000i64 + t.pick(5000u64).to_i64()) * PER_MB
+    cfg.move_fe = t.pick(22u64).to_i64()
+    cfg.drain_fe = (seed % 202u64).to_i64()
+    let fe = 0i64
+    let volume = 0i64
+    for _ in 0u64..80u64 {
+        let op = t.pick(5u64)
+        let key = t.pick(4u64)
+        let amount = t.pick(99000u64).to_i64()
+        if op == 0u64 {
+            fe += p.transfer_fe(cfg, true, amount)
+        } else if op == 1u64 {
+            fe -= p.transfer_fe(cfg, false, amount)
+        } else if op == 2u64 {
+            volume -= p.take(key, amount)
+        } else if p.gate(cfg, -64i32, false) == .Ready {
+            let plan = p.plan(cfg, key)
+            if plan is .Collect { fluid } {
+                assert fluid != 0u64 && (p.fluid == 0u64 || fluid == p.fluid)
+                volume += BUCKET
+                fe -= cfg.drain_fe
+            }
+            if plan != .Wait { fe -= cfg.move_fe }
+            p.commit(cfg, -64i32, plan)
+        }
+        assert p.energy == fe && fe >= 0i64 && fe <= cfg.battery
+        assert p.amount == volume && volume >= 0i64 && volume <= cfg.tank
+        assert (p.amount == 0i64) == (p.fluid == 0u64)
+    }
+}
+
+test "wake storms coalesce, respect the budget, and never service a removed ID" {
+    let s = Schedule.new()
+    let seen = Set.new<u64>()
+    for i in 0u64..770u64 {
+        let p = Pos { dim: 1, x: i.to_i32(), y: 1, z: 0 }
+        let m = s.add(p)
+        for _ in 0u64..5u64 { s.wake(m) }
+    }
+    let a = Pos { dim: 1, x: 1, y: 1, z: 0 }
+    let _ = s.remove(a)
+    assert s.add(a).id == 771u64
+    assert s.queue.len() == 770u64
+    assert s.begin(false, 256u64) == 0u64 && s.now == 0u64
+    let counts: [u64; 4] = [256, 256, 256, 2]
+    for expected in counts {
+        assert s.begin(true, 256u64) == expected
+        for entry in s.due.view_of() {
+            assert entry.id != 2u64 && entry.due == 1u64
+            assert seen.insert(entry.id)
+        }
+    }
+    assert seen.len() == 770u64 && s.queue.is_empty()
+    assert s.begin(true, 256u64) == 0u64
+}
+
+@overflow(wrap)
+priv fn draw(mut state: u64, bound: u64) -> u64 {
+    state = state * 6364136223846793005u64 + 1442695040888963407u64
+    (state >> 24u64) % bound
+}
+
+test "standalone calendar agrees with a linear list of bookings under cancellation and bursts" (seed: u64) {
+    let state = seed
+    let q = Calendar.new()
+    let out = Vec.new<Appointment>()
+    let due: [u64; 32] = [0u64; 32]
+    let order: [u64; 32] = [0u64; 32]
+    let key = site().chunk()
+    for tick in 1u64..200u64 {
+        for change in 0u64..6u64 {
+            let i = draw(mut state, 32u64)
+            if draw(mut state, 5u64) == 0u64 {
+                q.remove(i + 1u64)
+                due[i] = 0u64
+            } else {
+                let time = tick + draw(mut state, 10u64)
+                q.book(i + 1u64, time, key)
+                if due[i] == 0u64 || due[i] > time {
+                    due[i] = time
+                    order[i] = tick * 6u64 + change
+                }
+            }
+        }
+        out.clear()
+        let limit = draw(mut state, 8u64)
+        let n = q.take_due(tick, limit, mut out)
+        assert out.len() == n && n <= limit
+        for j in 0u64..limit {
+            let first = 32u64
+            for k in 0u64..32u64 {
+                if due[k] == 0u64 || due[k] > tick { continue }
+                if first == 32u64 || due[k] < due[first] || (due[k] == due[first] && order[k] < order[first]) {
+                    first = k
+                }
+            }
+            if first == 32u64 {
+                assert j == n
+                break
+            }
+            assert j < n && out[j].id == first + 1u64 && out[j].due == due[first] && out[j].key == key
+            due[first] = 0u64
+        }
+        let total = 0u64
+        for time in due { if time > 0u64 { total += 1u64 } }
+        assert q.len() == total
+    }
+}

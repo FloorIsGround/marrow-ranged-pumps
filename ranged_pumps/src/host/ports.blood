@@ -1,0 +1,141 @@
+namespace ranged_pumps
+
+pub fn neighbor(at: Pos, face: u8) -> Pos {
+    let dir = prim.Face6.from_u8(face) ?? return at
+    Pos { dim: at.dim, x: at.x + dir.dx(), y: at.y + dir.dy(), z: at.z + dir.dz() }
+}
+
+pub fn loaded(p: Pos) -> bool needs { marrow.WorldRead } {
+    marrow.WorldRead.is_loaded(p.dim, p.x >> 4i32, p.z >> 4i32)
+}
+
+pub fn disconnect(at: Pos) needs { marrow.WorldWrite } {
+    let _ = marrow.WorldWrite.port_unregister(at.dim, at.x, at.y, at.z, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    let _ = marrow.WorldWrite.port_unregister(at.dim, at.x, at.y, at.z, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID)
+}
+
+priv fn endpoint(at: Pos, domain: u64, access: u8, capacity: i64) -> bool needs { marrow.WorldWrite } {
+    if !marrow.WorldWrite.port_register(at.dim, at.x, at.y, at.z, prim.FACE_NONE, domain, access, capacity) {
+        return false
+    }
+    marrow.WorldWrite.port_set_flags(at.dim, at.x, at.y, at.z, prim.FACE_NONE, domain, marrow.PORT_FLAG_DYNAMIC)
+}
+
+pub fn publish(p: Pump, cfg: Settings) needs { marrow.WorldWrite } {
+    let a = p.at
+    let _ = marrow.WorldWrite.port_sync_state(a.dim, a.x, a.y, a.z, prim.FACE_NONE,
+        marrow.PORT_DOMAIN_FLUID, p.fluid, 0u32, p.amount)
+    if cfg.uses_fe {
+        let _ = marrow.WorldWrite.port_sync_state(a.dim, a.x, a.y, a.z, prim.FACE_NONE,
+            marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ENERGY_RESOURCE_HASH, 0u32, p.energy)
+    }
+}
+
+// One unsided registration per resource, shared by all six faces. Never give
+// each face its own copy of the tank.
+pub fn connect(p: Pump, cfg: Settings) -> bool needs { marrow.WorldWrite } {
+    if !endpoint(p.at, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_EXTRACT, std.num.max(cfg.tank, p.amount)) ||
+        (cfg.uses_fe && !endpoint(p.at, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH, std.num.max(cfg.battery, p.energy))) {
+        disconnect(p.at)
+        return false
+    }
+    publish(p, cfg)
+    true
+}
+
+pub fn port_move(mut p: Pump, cfg: Settings, req: marrow.PortIoRequest) -> i64 {
+    if req.meta_id != 0u32 || req.amount <= 0i64 || (req.slot_start != 0u32 && req.slot_start != marrow.PORT_IO_SLOT_ANY) {
+        return 0i64
+    }
+    if req.domain == marrow.PORT_DOMAIN_FLUID && req.op == marrow.PORT_IO_OP_EXTRACT {
+        return p.take(req.resource_hash, req.amount)
+    }
+    if req.domain == marrow.PORT_DOMAIN_ENERGY &&
+        (req.resource_hash == marrow.PORT_ENERGY_RESOURCE_HASH || req.resource_hash == prim.id_hash_full("marrow:fe")) &&
+        (req.op == marrow.PORT_IO_OP_INSERT || req.op == marrow.PORT_IO_OP_EXTRACT) {
+        return p.transfer_fe(cfg, req.op == marrow.PORT_IO_OP_INSERT, req.amount)
+    }
+    0i64
+}
+
+pub fn respond(mut s: Schedule, cfg: Settings, ids: BlockIds, req: marrow.PortIoRequest) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let at = Pos { dim: req.dim, x: req.x, y: req.y, z: req.z }
+    let .Some(m) = s.find(at) else { return false }
+    let fe = req.domain == marrow.PORT_DOMAIN_ENERGY
+    if !m.ports || m.paused || !loaded(at) || !is_pump(at, ids) || (fe && !cfg.uses_fe) ||
+        (!fe && req.domain != marrow.PORT_DOMAIN_FLUID) { return false }
+    if req.op == marrow.PORT_IO_OP_QUERY {
+        let slot = marrow.PortSlotView {
+            resource_hash: if fe { marrow.PORT_ENERGY_RESOURCE_HASH } else { m.pump.fluid },
+            amount: if fe { m.pump.energy } else { m.pump.amount },
+            capacity: if fe { std.num.max(cfg.battery, m.pump.energy) } else { std.num.max(cfg.tank, m.pump.amount) },
+            meta_id: 0u32, flags: if fe { marrow.PORT_FLAG_FILTERED } else { 0u32 },
+        }
+        if req.slot_start == 0u32 && req.amount > 0i64 {
+            let _ = marrow.port_io_reply_slots(1u32, [slot])
+        } else {
+            let _ = marrow.port_io_reply_slots(1u32, [])
+        }
+        return false
+    }
+    // Mutate a copy. A rejected response or dry run has no side effects.
+    let moved = port_move(mut m.pump, cfg, req)
+    if !marrow.port_io_reply_amount(moved) || req.simulate || moved == 0i64 { return false }
+    s.store(m)
+    publish(m.pump, cfg)
+    if (fe && m.reason == .Energy) || (!fe && m.reason == .Full) { s.wake(m) }
+    true
+}
+
+pub const UPDATE_FLAGS: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS
+
+priv fn fill_cauldron(mut p: Pump, to: Pos, ids: BlockIds, mut changed: Set<Pos>) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    if p.amount < BUCKET || ids.cauldron == 0u32 || changed.contains(to) { return false }
+    if marrow.WorldRead.get_block(to.dim, to.x, to.y, to.z) != ids.cauldron { return false }
+    let state = if p.fluid == prim.id_hash_full("minecraft:water") {
+        ids.filled_water
+    } else if p.fluid == prim.id_hash_full("minecraft:lava") {
+        ids.filled_lava
+    } else {
+        0u32
+    }
+    if state == 0u32 || !marrow.WorldWrite.set_block_flags(to.dim, to.x, to.y, to.z, state, UPDATE_FLAGS) {
+        return false
+    }
+    let _ = changed.insert(to)
+    let key = p.fluid
+    let _ = p.take(key, BUCKET)
+    true
+}
+
+/// Send only what the receiver actually accepts. Poll a blocked connected
+/// receiver at most once a second. An empty side needs a neighbor event.
+pub fn push(mut m: Machine, ids: BlockIds, now: u64, mut changed: Set<Pos>) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    let a = m.pump.at
+    let before = m.pump.amount
+    let connected = false
+    for f in 0u64..6u64 {
+        if m.pump.amount == 0i64 { break }
+        let face = f.to_u8()
+        let to = neighbor(a, face)
+        if !loaded(to) { continue }
+        let v = marrow.WorldRead.port_query_neighbor(a.dim, a.x, a.y, a.z, face, marrow.PORT_DOMAIN_FLUID)
+        if !v.present {
+            let _ = fill_cauldron(mut m.pump, to, ids, mut changed)
+            continue
+        }
+        if (v.access & marrow.PORT_ACCESS_INSERT) == 0u8 { continue }
+        connected = true
+        let key = m.pump.fluid
+        let offer = m.pump.amount
+        let n = marrow.WorldWrite.port_insert(to.dim, to.x, to.y, to.z, v.face, marrow.PORT_DOMAIN_FLUID, key, 0u32, offer, false)
+        if n > 0i64 { let _ = m.pump.take(key, n) }
+    }
+    let sent = before != m.pump.amount
+    m.push_at = if connected && m.pump.amount > 0i64 {
+        now + if sent { 1u64 } else { 20u64 }
+    } else { 0u64 }
+    sent
+}

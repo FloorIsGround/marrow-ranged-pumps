@@ -1,0 +1,76 @@
+namespace ranged_pumps
+
+// MSAV1 payload. Only durable values cross a world boundary. The heap, chunk
+// indexes, numeric block state IDs, and PortBus registration are reconstructed.
+priv const RECORD: u64 = 56u64
+priv const VERSION: u32 = 1u32
+priv const SAVE_KEY: str = "rangedpumps:machines"
+
+pub fn save_key() -> u64 { prim.id_hash_full(SAVE_KEY) }
+
+pub fn snapshot(s: Schedule, cfg: Settings) -> Vec<u8> {
+    let bytes = Vec.filled<u8>(s.nodes.len() * RECORD, 0u8)
+    let b = bytes.view_of_mut()
+    let i = 0u64
+    for (_, m) in s.nodes.entries() {
+        let p = m.pump
+        wire.put_i32_le(mut b, i, p.at.dim)
+        wire.put_i32_le(mut b, i + 4u64, p.at.x)
+        wire.put_i32_le(mut b, i + 8u64, p.at.y)
+        wire.put_i32_le(mut b, i + 12u64, p.at.z)
+        wire.put_u32_le(mut b, i + 16u64, p.cursor.ring)
+        wire.put_u32_le(mut b, i + 20u64, p.cursor.edge_index)
+        wire.put_i32_le(mut b, i + 24u64, p.cursor.y)
+        wire.put_u32_le(mut b, i + 28u64, m.delay(s.now, cfg.interval).to_u32())
+        wire.put_i64_le(mut b, i + 32u64, p.energy)
+        wire.put_u64_le(mut b, i + 40u64, p.fluid)
+        wire.put_i64_le(mut b, i + 48u64, p.amount)
+        i += RECORD
+    }
+    save.encode_blob(save_key(), VERSION, bytes.view_of(), false)
+}
+
+priv fn valid(p: Pump, delay: u32) -> bool {
+    let at = p.at
+    let c = p.cursor
+    at.x >= -30000000i32 && at.x <= 30000000i32 && at.z >= -30000000i32 && at.z <= 30000000i32 &&
+    at.y >= prim.BLOCK_POS_Y_MIN && at.y <= prim.BLOCK_POS_Y_MAX &&
+    c.y >= prim.BLOCK_POS_Y_MIN - 1i32 && c.y < at.y &&
+    c.ring <= MAX_RANGE + 2u32 && c.edge_index < std.num.max(1u32, c.ring * 8u32) &&
+    p.energy >= 0i64 && p.energy <= MAX_CONFIG &&
+    p.amount >= 0i64 && p.amount <= MAX_CONFIG * PER_MB && (p.fluid == 0u64) == (p.amount == 0i64) &&
+    delay >= 1u32 && delay <= 1024u32
+}
+
+pub fn restore(raw: [u8], cfg: Settings) -> Option<Schedule> {
+    let frame = save.decode_blob(raw, marrow.BMOD_MAX_RESP_BYTES.to_u32()) ?? return .None
+    if frame.schema_hash != save_key() || frame.schema_version != VERSION || frame.payload.len() % RECORD != 0u64 {
+        return .None
+    }
+    let s = Schedule.new()
+    let b = frame.payload.view_of()
+    for row in 0u64..b.len() / RECORD {
+        let i = row * RECORD
+        let at = Pos {
+            dim: wire.get_i32_le(b, i), x: wire.get_i32_le(b, i + 4u64),
+            y: wire.get_i32_le(b, i + 8u64), z: wire.get_i32_le(b, i + 12u64),
+        }
+        let p = Pump {
+            at,
+            cursor: Cursor {
+                ring: wire.get_u32_le(b, i + 16u64), edge_index: wire.get_u32_le(b, i + 20u64),
+                y: wire.get_i32_le(b, i + 24u64),
+            },
+            energy: wire.get_i64_le(b, i + 32u64), fluid: wire.get_u64_le(b, i + 40u64),
+            amount: wire.get_i64_le(b, i + 48u64),
+        }
+        let delay = wire.get_u32_le(b, i + 28u64)
+        if !valid(p, delay) || s.positions.contains(at) { return .None }
+        let m = s.add(at)
+        m.pump = p
+        m.scan_at = std.num.min(delay.to_u64(), cfg.interval)
+        if p.amount > 0i64 { m.push_at = 1u64 }
+        s.store(m)
+    }
+    .Some(move s)
+}

@@ -1,0 +1,220 @@
+namespace ranged_pumps
+
+priv fn claim() -> Option<marrow.StateLease<World>> needs { marrow.Core } {
+    marrow.state_claim_server<World>(World.new)
+}
+
+priv fn detach(w: World) needs { marrow.WorldWrite } {
+    for (_, m) in w.machines.nodes.entries() {
+        if m.ports { disconnect(m.pump.at) }
+    }
+}
+
+priv fn save_if_needed(mut w: World, checkpoint: bool) needs { marrow.Core, marrow.Save } {
+    if !w.ready || w.locked { return }
+    // Explicit checkpoints include time elapsed within the current interval.
+    let phase_changed = !w.machines.nodes.is_empty() && w.saved_at != w.machines.now
+    if !w.dirty && !(checkpoint && phase_changed) { return }
+    w.saved_at = w.machines.now
+    let raw = snapshot(w.machines, w.cfg)
+    if raw.len() <= marrow.BMOD_MAX_RESP_BYTES - 12u64 && marrow.Save.save_blob(save_key(), raw.view_of()) {
+        w.dirty = false
+    } else {
+        marrow.Core.log(.Error, "Pump state could not be saved. Keeping the previous snapshot.")
+    }
+}
+
+priv fn reject(mut w: World) needs { marrow.Core } {
+    w.locked = true
+    w.ready = false
+    marrow.Core.log(.Error, "Unreadable pump data. Pumps suspended to protect the original save.")
+}
+
+priv fn load_world(mut w: World) needs { marrow.Core, marrow.Save, marrow.WorldRead } {
+    if w.locked || w.ready { return }
+    let empty = Vec.new<u8>()
+    let len = marrow.Save.load_blob(save_key(), mut empty.view_of_mut())
+    // Transient transport failures and a world that is still opening must
+    // never be mistaken for an empty store.
+    if len < -1i64 { return }
+    w.epoch = marrow.WorldRead.block_change_status().reset_epoch
+    w.cfg = settings()
+    w.ids = resolve_blocks(w.cfg)
+    if len != -1i64 {
+        if len == 0i64 || len.to_u64() > marrow.BMOD_MAX_RESP_BYTES - 12u64 {
+            reject(mut w)
+            return
+        }
+        let raw = Vec.filled<u8>(len.to_u64(), 0u8)
+        if marrow.Save.load_blob(save_key(), mut raw.view_of_mut()) != len { return }
+        let .Some(s) = restore(raw.view_of(), w.cfg) else {
+            reject(mut w)
+            return
+        }
+        w.machines = move s
+        w.cursor = marrow.WorldRead.block_change_status().latest_seq
+    }
+    w.ready = true
+}
+
+pub fn on_init() needs { marrow.Core } {
+    marrow.Core.log(.Info, "Ranged Pumps 0.1.0 initialized")
+}
+
+pub fn on_world_load() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    detach(lease.value)
+    lease.value = World.new()
+    load_world(mut lease.value)
+}
+
+pub fn on_world_save() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    save_if_needed(mut lease.value, true)
+}
+
+pub fn on_shutdown() needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+    if marrow.state_try_claim_server<World>() is .Ready { lease } {
+        save_if_needed(mut lease.value, true)
+        detach(lease.value)
+        marrow.state_release<World>(move lease)
+    }
+    marrow.state_drop_server<World>()
+}
+
+pub fn on_state_save() -> Vec<u8> needs { marrow.Core } {
+    let .Some(lease) = claim() else { return [] }
+    defer marrow.state_release<World>(move lease)
+    if !lease.value.ready { return [] }
+    snapshot(lease.value.machines, lease.value.cfg)
+}
+
+pub fn on_state_load(raw: [u8]) needs { marrow.Core, marrow.Save, marrow.WorldRead, marrow.WorldWrite } {
+    if raw.is_empty() { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    let cfg = settings()
+    let .Some(s) = restore(raw, cfg) else {
+        reject(mut lease.value)
+        return
+    }
+    detach(lease.value)
+    lease.value = World.new()
+    lease.value.cfg = cfg
+    lease.value.ids = resolve_blocks(cfg)
+    lease.value.machines = move s
+    let changes = marrow.WorldRead.block_change_status()
+    lease.value.epoch = changes.reset_epoch
+    lease.value.cursor = changes.latest_seq
+    lease.value.ready = true
+    lease.value.dirty = true
+}
+
+pub fn on_config_reload() needs { marrow.Core } {
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    lease.value.reload = true
+}
+
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    if !lease.value.ready { load_world(mut lease.value) }
+    if !lease.value.ready { return }
+    if lease.value.reload { lease.value.configure() }
+    lease.value.tick()
+    if lease.value.dirty && lease.value.machines.now >= lease.value.saved_at + 100u64 {
+        save_if_needed(mut lease.value, false)
+    }
+}
+
+pub fn on_block_place() needs { marrow.Core, marrow.WorldRead } {
+    let e = marrow.Core.event_context()
+    if e.block_hash != prim.id_hash_full(PUMP_ID) { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    lease.value.add(Pos { dim: e.dim, x: e.x, y: e.y, z: e.z })
+}
+
+pub fn on_block_break_committed(e: marrow.BlockBreakCommittedEvent) needs { marrow.Core, marrow.WorldWrite } {
+    if e.block_hash != prim.id_hash_full(PUMP_ID) { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    lease.value.forget(Pos { dim: e.dim, x: e.x, y: e.y, z: e.z })
+}
+
+pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(e) = marrow.WorldWrite.block_event() else { return }
+    if e.kind != marrow.BEV_NEIGHBOR_CHANGED || e.block_hash != prim.id_hash_full(PUMP_ID) { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    let a = Pos { dim: e.dim, x: e.x, y: e.y, z: e.z }
+    lease.value.add(a)
+    lease.value.notify(a)
+}
+
+pub fn on_chunk_load() needs { marrow.Core, marrow.WorldRead } {
+    let e = marrow.Core.event_context()
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    lease.value.announce(ChunkKey { dim: e.dim, cx: e.cx, cz: e.cz })
+}
+
+pub fn on_chunk_unload() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let e = marrow.Core.event_context()
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    lease.value.unload(ChunkKey { dim: e.dim, cx: e.cx, cz: e.cz })
+}
+
+pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    if lease.value.ready && respond(mut lease.value.machines, lease.value.cfg, lease.value.ids, req) {
+        lease.value.dirty = true
+    }
+}
+
+pub fn status(m: Machine, cfg: Settings) -> str {
+    let p = m.pump
+    let name = if p.fluid == prim.id_hash_full("minecraft:water") {
+        "Water"
+    } else if p.fluid == prim.id_hash_full("minecraft:lava") {
+        "Lava"
+    } else { "fluid" }
+    let tank = if p.amount == 0i64 {
+        "Empty"
+    } else if p.amount % PER_MB == 0i64 {
+        "${p.amount / PER_MB} mB of ${name}"
+    } else {
+        "${p.amount / PER_MB} mB + ${p.amount % PER_MB} droplets of ${name}"
+    }
+    let charge = if cfg.uses_fe { "${p.energy} / ${cfg.battery} FE" } else { "FE disabled" }
+    let q = p.cursor.target(p.at)
+    let state = if m.reason == .Ready && m.waiting.is_some() { "Waiting for chunk at ${q.x}, ${q.z}." } else {
+        match m.reason {
+            .Full => "Internal tank is full.",
+            .Energy => "Insufficient energy.",
+            .Redstone => "Paused by redstone.",
+            .Finished => "Done.",
+            .Ready => "Scanning at ${q.x}, ${q.y}, ${q.z} (range ${p.cursor.ring} of ${cfg.range + 1u32}).",
+        }
+    }
+    "${tank} - ${charge} - ${state}"
+}
+
+pub fn on_block_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let e = marrow.Core.event_context()
+    if e.block_hash != prim.id_hash_full(PUMP_ID) || e.hand != 0u8 { return }
+    if (e.flags & 1u32) != 0u32 && e.item_hash != 0u64 { return }
+    let .Some(lease) = claim() else { return }
+    defer marrow.state_release<World>(move lease)
+    let a = Pos { dim: e.dim, x: e.x, y: e.y, z: e.z }
+    lease.value.add(a)
+    let .Some(m) = lease.value.machines.find(a) else { return }
+    let _ = marrow.WorldWrite.send_player_message(e.player_id, marrow.MSG_KIND_SYSTEM, status(m, lease.value.cfg))
+    marrow.Core.cancel_event()
+}

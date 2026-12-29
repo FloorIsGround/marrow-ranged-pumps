@@ -1,0 +1,14 @@
+Mod {
+    id: "pump-peer"
+    name: "Pump integration test peer"
+    version: "0.1.0"
+    description: "Test only. Drives a separate PortBus client in disposable worlds."
+    authors: ["FloorIsGround"]
+    license: "MIT"
+    side: .Server
+    sdk: "^0.3.25"
+    mc: ["26.4.1"]
+    caps: [.WorldRead, .WorldWrite, .Machine]
+    hooks: [.ServerTick, .ChunkLoad, .ChunkUnload, .Shutdown]
+    deps: []
+}

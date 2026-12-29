@@ -1,0 +1,149 @@
+namespace ranged_pumps
+
+// Independent, deliberately eager oracle. Enumerate complete columns up front
+// and inspect every normal tick. No production cursor, gate, plan, queue,
+// storage or port arithmetic is used to decide what should happen.
+priv fn column(mut cells: Vec<Pos>, dx: i32, dz: i32) {
+    for i in 0u64..4u64 {
+        cells.push(Pos { dim: 0, x: 8 + dx, y: -61 - i.to_i32(), z: 8 + dz })
+    }
+}
+
+priv fn traversal() -> Vec<Pos> {
+    let cells = Vec.new<Pos>()
+    column(mut cells, 0, 0)
+    for r in 1u64..3u64 {
+        let d = r.to_i32()
+        for i in 0u64..2u64 * r { column(mut cells, -d + i.to_i32(), -d) }
+        for i in 0u64..2u64 * r { column(mut cells, d, -d + i.to_i32()) }
+        for i in 0u64..2u64 * r { column(mut cells, d - i.to_i32(), d) }
+        for i in 0u64..2u64 * r { column(mut cells, -d, d - i.to_i32()) }
+    }
+    move cells
+}
+
+priv fn edge(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, a: Pos, active: bool)
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let level = if active { 15u8 } else { 0u8 }
+    marrow.sim_set_redstone_signal(s, a.dim, a.x, a.y + 1, a.z, prim.FACE_DOWN, level, level)
+    let e = marrow.block_hook_event_empty()
+    e.kind = marrow.BEV_NEIGHBOR_CHANGED
+    e.block_hash = prim.id_hash_full(PUMP_ID)
+    e.dim = a.dim
+    e.x = a.x
+    e.y = a.y
+    e.z = a.z
+    marrow.sim_set_block_event(s, .Some(e))
+    on_block_event()
+}
+
+test "every scheduled tick agrees with an eager world model through pauses, transfers and unloads" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64)
+    event_at(s, a)
+    let cells = traversal()
+    assert cells.len() == 100u64
+    let kinds: [u32; 10] = [3, 3, 3, 4, 1, 5, 4, 4, 3, 6]
+    let states = Vec.new<u32>()
+    let water = prim.id_hash_full("minecraft:water")
+    let lava = prim.id_hash_full("minecraft:lava")
+    let next = 0u64
+    let age = 0u64
+    let fe = 0i64
+    let tank = 0i64
+    let key = 0u64
+    let collected = 0i64
+    let sent = 0i64
+    let was_loaded = true
+    let was_powered = false
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("range", "1")
+        marrow.Save.cfg_set("speed", "3")
+        marrow.Save.cfg_set("tankCapacity", "2500")
+        marrow.Save.cfg_set("energyUsagePerMove", "2")
+        marrow.Save.cfg_set("energyUsagePerDrain", "11")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(a.dim, a.x, a.y, a.z, 2u32)
+        for i in 0u64..cells.len() {
+            let pos = cells[i]
+            let state = kinds[i % 10u64]
+            states.push(state)
+            marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, state)
+        }
+        on_block_place()
+        for tick in 0u64..1100u64 {
+            let is_loaded = !(tick >= 205u64 && tick < 228u64) && !(tick >= 315u64 && tick < 328u64)
+            let blocked = (tick >= 10u64 && tick < 22u64) || (tick >= 125u64 && tick < 140u64)
+            let running = !(tick >= 43u64 && tick < 67u64) && !(tick >= 174u64 && tick < 180u64)
+            let ts = marrow.server_tick_state_default()
+            ts.runs_normally = running
+            ts.frozen = !running
+            marrow.sim_set_server_tick_state(s, .Some(ts))
+            if is_loaded != was_loaded {
+                if !is_loaded { on_chunk_unload() }
+                marrow.sim_set_chunk_loaded(s, 0, 0, 0, is_loaded)
+                if is_loaded { on_chunk_load() }
+            }
+            if was_powered != blocked { edge(s, a, blocked) }
+            if running && was_loaded && is_loaded && tick > 0u64 {
+                if tick % 7u64 == 2u64 {
+                    let input = request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT,
+                        marrow.PORT_ENERGY_RESOURCE_HASH, 13i64, false)
+                    assert io(s, input) == 13i64
+                    fe += 13i64
+                }
+                if tick % 19u64 == 0u64 && tank > 0i64 {
+                    let n = std.num.min(tank, 81001i64)
+                    let output = request(a, marrow.PORT_DOMAIN_FLUID, marrow.PORT_IO_OP_EXTRACT, key, 81001i64, false)
+                    assert io(s, output) == n
+                    tank -= n
+                    sent += n
+                    if tank == 0i64 { key = 0u64 }
+                }
+            }
+            if is_loaded && running {
+                if age % 3u64 == 0u64 && next < cells.len() && !blocked && tank <= 121500i64 && fe >= 2i64 {
+                    let kind = states[next]
+                    let source = if kind == 3u32 { water } else if kind == 4u32 { lava } else { 0u64 }
+                    if source == 0u64 || (key != 0u64 && key != source) {
+                        fe -= 2i64
+                        next += 1u64
+                    } else if fe >= 13i64 {
+                        fe -= 13i64
+                        key = source
+                        tank += 81000i64
+                        collected += 1i64
+                        states[next] = 1u32
+                        next += 1u64
+                    }
+                }
+                age += 1u64
+            }
+            run_ticks(1u64)
+            let m = machine(a)
+            assert m.paused != is_loaded
+            assert m.pump.energy == fe && m.pump.amount == tank && m.pump.fluid == key
+            assert tank + sent == collected * 81000i64
+            if next < cells.len() {
+                assert m.pump.cursor.target(a) == cells[next]
+            } else {
+                assert m.pump.cursor.ring == 3u32
+            }
+            if is_loaded && next > 0u64 {
+                let q = cells[next - 1u64]
+                assert marrow.WorldRead.get_block(q.dim, q.x, q.y, q.z) == states[next - 1u64]
+            }
+            was_loaded = is_loaded
+            was_powered = blocked
+        }
+        assert next == 100u64 && collected > 10i64 && machine(a).reason == .Finished
+        for i in 0u64..cells.len() {
+            let q = cells[i]
+            assert marrow.WorldRead.get_block(q.dim, q.x, q.y, q.z) == states[i]
+        }
+        assert marrow.sim_ticking_chunk_ticket_count(s) == 0u64
+    }
+}

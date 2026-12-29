@@ -1,0 +1,82 @@
+namespace ranged_pumps
+
+// Alternate hook order every frame. Fallback is a failure here, even if
+// it happens to produce the exact same gameplay result.
+priv fn hosted_tick(peer: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, ts: marrow.ServerTickState, frame: u64)
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    marrow.sim_set_server_tick_state(peer, .Some(ts))
+    marrow.sim_advance_frame(peer)
+    if frame % 2u64 == 0u64 {
+        provide { marrow.SimHost(peer) } { marrow_sim_host.on_server_tick() }
+    }
+    provide { Provider(peer) } { run_ticks(1u64) }
+    if frame % 2u64 != 0u64 {
+        provide { marrow.SimHost(peer) } { marrow_sim_host.on_server_tick() }
+    }
+    let .Some(lease) = claim() else {
+        assert false
+        return
+    }
+    defer marrow.state_release<World>(move lease)
+    assert lease.value.confirmed && lease.value.machines.remote.enabled
+    assert lease.value.machines.queue.is_empty()
+}
+
+// A burst larger than the consumer's per-tick budget. Every pump starts
+// due at once, then rebooks exactly eight ticks after actual service.
+test "provider burst drains 515 registrations in bounded pages with no catch-up" {
+    let peer = marrow.sim_new()
+    defer marrow.sim_close(move peer)
+    host_init(peer)
+    defer host_close(peer)
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let w = World.new()
+    let local = World.new()
+    let count = 515u64
+    let held = Vec.filled<u64>(count + 1u64, 0u64)
+    let entries = Vec.filled<u64>(count + 1u64, 0u64)
+    let starts = Vec.filled<u64>(count + 1u64, 0u64)
+    for i in 0u64..count {
+        let at = Pos { dim: -1, x: i.to_i32() - 263, y: 88, z: 7 }
+        let _ = w.machines.add(at)
+        let _ = local.machines.add(at)
+    }
+    provide { marrow.SimHost(s) } {
+        for tick in 1u64..65u64 {
+            marrow.sim_advance_frame(peer)
+            provide { marrow.SimHost(peer) } { marrow_sim_host.on_server_tick() }
+            let n = local.dispatch()
+            let h = provide { Provider(peer) } { w.dispatch() }
+            let phase = (tick - 1u64) % 8u64
+            assert h == n && h == (if phase < 2u64 { 256u64 } else if phase == 2u64 { 3u64 } else { 0u64 })
+            assert w.machines.remote.enabled && w.machines.queue.is_empty()
+            for i in 0u64..n {
+                let id = local.machines.due[i].id
+                let .Some(m) = local.machines.nodes.lookup(id) else {
+                    assert false
+                    return
+                }
+                m.scan_at = tick + 8u64
+                local.machines.finish(m)
+                starts[id] += 1u64
+            }
+            for i in 0u64..h {
+                let id = w.machines.due[i].id
+                assert id >= 1u64 && id <= count
+                assert held[id] == 0u64 || held[id] + 8u64 == tick
+                let .Some(m) = w.machines.nodes.lookup(id) else {
+                    assert false
+                    return
+                }
+                m.scan_at = tick + 8u64
+                w.machines.finish(m)
+                held[id] = tick
+                entries[id] += 1u64
+            }
+            assert entries == starts
+        }
+    }
+    assert w.confirmed && entries == starts
+    for i in 1u64..count + 1u64 { assert entries[i] == 8u64 }
+}

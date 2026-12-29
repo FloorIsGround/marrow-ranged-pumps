@@ -1,0 +1,38 @@
+{
+  "id":"ranged_pumps_client",
+  "mc_versions":["26.4.1"],
+  "timeout_ms":150000,
+  "strict_input":true,
+  "strict_logs":true,
+  "allow_log_patterns":["Failed to fetch user properties","Failed to fetch Realms feature flags","MinecraftClientHttpException"],
+  "world":{"name":"ranged_pumps_test","preset":"superflat","mode":"creative","cheats":true,"time":"noon","weather":"clear","difficulty":"peaceful"},
+  "steps":[
+    {"type":"cmd","text":"/fill -4 -61 -4 4 -61 4 minecraft:stone"},
+    {"type":"cmd","text":"/tp @p -1.45 -60 -1.45 -45 28"},
+    {"type":"cmd","text":"/item replace entity @p hotbar.0 with rangedpumps:pump"},
+    {"type":"act","body":{"type":"select_hotbar","slot":0}},
+    {"type":"wait","ticks":18},
+    {"type":"act","body":{"type":"place","pos":[0,-61,0],"face":"up","hotbar_slot":0}},
+    {"type":"wait","ticks":12},
+    {"type":"cmd","text":"/setblock 0 -61 0 minecraft:water"},
+    {"type":"cmd","text":"/tp @p -0.85 -60 -0.85 -45 29"},
+    {"type":"wait","ticks":15},
+    {"type":"screenshot","save":"pump.png","non_blank":true},
+    {"type":"act","body":{"type":"select_hotbar","slot":1}},
+    {"type":"act","body":{"type":"interact","pos":[0,-60,0],"face":"north"}},
+    {"type":"wait","ticks":12},
+    {"type":"screenshot","save":"status.png","non_blank":true},
+    {"type":"cmd","text":"/setblock 1 -60 0 minecraft:redstone_block"},
+    {"type":"wait","ticks":12},
+    {"type":"act","body":{"type":"interact","pos":[0,-60,0],"face":"north"}},
+    {"type":"wait","ticks":12},
+    {"type":"screenshot","save":"signal.png","non_blank":true}
+  ],
+  "assertions":[
+    {"type":"block_state","pos":[0,-60,0],"block":"rangedpumps:pump"},
+    {"type":"block_state","pos":[0,-61,0],"block":"minecraft:water"},
+    {"type":"block_state","pos":[1,-60,0],"block":"minecraft:redstone_block"},
+    {"type":"ring_counters","dropped_commands":0},
+    {"type":"logs_absent","patterns":["TRAP_","CMD_EXEC_FAIL","Missing texture","Unable to load model","Unknown item","Unknown block"]}
+  ]
+}

@@ -1,0 +1,26 @@
+namespace ranged_pumps
+
+// Isolate scheduling cost. Both loops use the same domain operations on
+// independent copies of a fixed field, with no host calls or block I/O.
+priv const TICKS: u64 = 2048u64
+
+priv fn step(mut p: Pump, cfg: Settings) {
+    let source = if p.cursor.y % 17i32 == 0i32 { 7u64 } else { 0u64 }
+    let plan = p.plan(cfg, source)
+    p.commit(cfg, -64, plan)
+}
+
+priv fn normal(mut all: Vec<Pump>, cfg: Settings) -> u64 {
+    let start = std.perf.now_ns()
+    let count = 0u64
+    for tick in 0u64..TICKS {
+        for i in 0u64..all.len() {
+            if all[i].gate(cfg, -64, false) == .Ready && tick % cfg.interval == 0u64 {
+                step(mut all[i], cfg)
+                count += 1u64
+            }
+        }
+    }
+    let _ = count.black_box()
+    std.perf.now_ns() - start
+}

@@ -1,0 +1,135 @@
+namespace ranged_pumps
+
+// SimHost fixtures below exercise the consumer with deliberately malformed
+// responses. They do not implement a scheduler or stand in for live tests.
+priv fn token() -> u64 { marrow.service_hash("blood_marrow.sim_sched_host.v1") }
+
+priv fn handshake(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, tick: u64, applied: u32) {
+    let hello: [u8; 24] = [0u8; 24]
+    hello[0u64] = 1u8
+    hello[10u64] = 3u8
+    wire.put_u64_le(mut hello, 16u64, tick)
+    let ack: [u8; 8] = [0u8; 8]
+    ack[0u64] = 1u8
+    wire.put_u32_le(mut ack, 4u64, applied)
+    marrow.sim_register_service_reply(s, token(), 5u16, [1u8, 0u8, 0u8, 0u8])
+    marrow.sim_register_service_reply(s, token(), 1u16, hello)
+    marrow.sim_register_service_reply(s, token(), 2u16, ack)
+}
+
+priv fn scripted_drain(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, tick: u64, first: u64, count: u64) {
+    let msg = Vec.filled<u8>(16u64 + count * 24u64, 0u8)
+    msg[0u64] = 1u8
+    wire.put_u16_le(mut msg.view_of_mut(), 4u64, count.to_u16())
+    wire.put_u64_le(mut msg.view_of_mut(), 8u64, tick)
+    for i in 0u64..count {
+        wire.put_u64_le(mut msg.view_of_mut(), 16u64 + i * 24u64, first + i)
+        msg[35u64 + i * 24u64] = 5u8
+        // No amount of reported elapsed time can grant an extra drain.
+        wire.put_u64_le(mut msg.view_of_mut(), 24u64 + i * 24u64, 100000u64)
+    }
+    marrow.sim_register_service_reply(s, token(), 4u16, msg.view_of())
+}
+
+priv fn calls(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        st.service_bus.calls.len()
+    })
+}
+
+test "absence latches at the first running tick without future service calls" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        let w = World.new()
+        w.tick()
+        assert w.started && !w.machines.remote.enabled
+        handshake(s, 60u64, 1u32)
+        let _ = w.machines.add(nozzle())
+        for _ in 0u64..24u64 { let _ = w.dispatch() }
+        assert calls(s) == 0u64 && !w.machines.remote.enabled
+    }
+}
+
+test "service clock freezes, skips empty drains, and fails over on a bad ID without replaying the world write" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = nozzle()
+    fixture(s, a, -64)
+    event_at(s, a)
+    handshake(s, 300u64, 1u32)
+    scripted_drain(s, 300u64, 1u64, 1u64)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+        for y in 61u64..65u64 { marrow.WorldWrite.set_block(0, 8, -y.to_i32(), 8, 3u32) }
+        on_block_place()
+        let ts = marrow.server_tick_state_default()
+        ts.frozen = true
+        ts.runs_normally = false
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        run_ticks(20u64)
+        assert calls(s) == 0u64
+        ts.stepping = true
+        ts.runs_normally = true
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        run_ticks(1u64)
+        assert calls(s) == 4u64 && machine(a).pump.amount == BUCKET
+        ts.runs_normally = false
+        ts.stepping = false
+        marrow.sim_set_server_tick_state(s, .Some(ts))
+        run_ticks(60u64)
+        assert calls(s) == 4u64 && machine(a).pump.amount == BUCKET
+        scripted_drain(s, 301u64, 1u64, 1u64)
+        marrow.sim_set_server_tick_state(s, .Some(marrow.server_tick_state_default()))
+        run_ticks(7u64)
+        assert calls(s) == 7u64 && machine(a).pump.amount == BUCKET
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
+        scripted_drain(s, 308u64, 404u64, 1u64)
+        run_ticks(1u64)
+        assert calls(s) == 8u64 && machine(a).pump.amount == BUCKET * 2i64
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 1u32
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 3u32
+        on_config_reload()
+        run_ticks(8u64)
+        assert calls(s) == 8u64 && machine(a).pump.amount == BUCKET * 3i64
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 1u32
+    }
+}
+
+test "repeated second page rolls the whole batch back before servicing any pump" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    handshake(s, 12u64, 128u32)
+    scripted_drain(s, 12u64, 1u64, 128u64)
+    provide { marrow.SimHost(s) } {
+        let w = World.new()
+        for i in 0u64..256u64 {
+            let _ = w.machines.add(Pos { dim: 0, x: i.to_i32(), y: 2, z: 1 })
+        }
+        assert w.dispatch() == 256u64 && !w.machines.remote.enabled
+        assert calls(s) == 6u64
+        assert w.machines.due.len() == 256u64 && w.machines.queue.is_empty()
+        for i in 0u64..256u64 { assert w.machines.due[i].id == i + 1u64 }
+        assert w.dispatch() == 0u64 && calls(s) == 6u64
+    }
+}
+
+test "lost submit never skips the first local appointment or reconnects mid-session" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    handshake(s, 101u64, 1u32)
+    marrow.sim_register_service_error(s, token(), 2u16, marrow.SERVICE_ERR_NOT_FOUND)
+    provide { marrow.SimHost(s) } {
+        let w = World.new()
+        let m = w.machines.add(nozzle())
+        assert w.dispatch() == 1u64 && !w.machines.remote.enabled
+        assert w.machines.due[0u64].id == m.id && calls(s) == 3u64
+        handshake(s, 102u64, 1u32)
+        w.machines.wake(m)
+        assert w.dispatch() == 1u64 && calls(s) == 3u64
+        assert w.dispatch() == 0u64
+    }
+}

@@ -1,0 +1,71 @@
+namespace ranged_pumps
+
+priv fn number(key: str, fallback: i64, lo: i64, hi: i64) -> i64 needs { marrow.Save } {
+    let raw = marrow.Save.cfg_get(key, "")
+    let value = std.num.parse_i64(raw) ?? return fallback
+    std.num.clamp(value, lo, hi)
+}
+
+priv fn toggle(key: str, fallback: bool) -> bool needs { marrow.Save } {
+    let value = marrow.Save.cfg_get(key, "")
+    if value == "true" || value == "1" { return true }
+    if value == "false" || value == "0" { return false }
+    fallback
+}
+
+pub fn settings() -> Settings needs { marrow.Save } {
+    let d = Settings.defaults()
+    Settings {
+        range: number("range", d.range.to_i64(), 0i64, MAX_RANGE.to_i64()).to_u32(),
+        interval: number("speed", d.interval.to_i64(), 1i64, 1024i64).to_u64(),
+        tank: number("tankCapacity", d.tank / PER_MB, 1000i64, MAX_CONFIG) * PER_MB,
+        battery: number("energyCapacity", d.battery, 0i64, MAX_CONFIG),
+        move_fe: number("energyUsagePerMove", d.move_fe, 0i64, MAX_CONFIG),
+        drain_fe: number("energyUsagePerDrain", d.drain_fe, 0i64, MAX_CONFIG),
+        uses_fe: toggle("useEnergy", d.uses_fe),
+        replace: toggle("replaceLiquidWithBlock", d.replace),
+    }
+}
+
+@derive(Copy)
+pub struct BlockIds {
+    pub pump: u32
+    pub replacement: u32
+    pub cauldron: u32
+    pub filled_water: u32
+    pub filled_lava: u32
+}
+
+pub fn BlockIds.empty() -> BlockIds {
+    BlockIds { pump: 0u32, replacement: 0u32, cauldron: 0u32, filled_water: 0u32, filled_lava: 0u32 }
+}
+
+pub fn facts(state: u32) -> u32 needs { marrow.WorldRead } {
+    let result = [marrow.block_facts_empty()]
+    if marrow.WorldRead.block_facts([state], mut result) != 1u32 { return 0u32 }
+    result[0u64].flags
+}
+
+priv fn replacement(pump: u32) -> u32 needs { marrow.Save, marrow.WorldRead, marrow.Core } {
+    let id = marrow.Save.cfg_get("blockIdToReplaceLiquidsWith", "minecraft:stone")
+    if marrow.WorldRead.block_state_id(id) is .Some(state) {
+        let flags = facts(state)
+        if state != pump && (flags & marrow.BLOCK_KNOWN) != 0u32 &&
+            (flags & (marrow.BLOCK_FLUID_ANY | marrow.BLOCK_ENTITY)) == 0u32 {
+            return state
+        }
+    }
+    marrow.Core.log(.Warn, "Invalid or unsafe liquid replacement. Using stone.")
+    marrow.WorldRead.block_state_id("minecraft:stone") ?? marrow.BLOCK_UNLOADED
+}
+
+pub fn resolve_blocks(cfg: Settings) -> BlockIds needs { marrow.Save, marrow.WorldRead, marrow.Core } {
+    let pump = marrow.WorldRead.block_state_id(PUMP_ID) ?? 0u32
+    BlockIds {
+        pump,
+        replacement: if cfg.replace { replacement(pump) } else { 0u32 },
+        cauldron: marrow.WorldRead.block_state_id("minecraft:cauldron") ?? 0u32,
+        filled_water: marrow.WorldRead.block_state_id("minecraft:water_cauldron[level=3]") ?? 0u32,
+        filled_lava: marrow.WorldRead.block_state_id("minecraft:lava_cauldron") ?? 0u32,
+    }
+}

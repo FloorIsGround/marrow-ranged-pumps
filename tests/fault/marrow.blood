@@ -1,0 +1,16 @@
+Mod {
+    id: "pump-fault"
+    name: "Pump service fault fixture"
+    description: "Test only. Returns one valid wake then deliberately omits a due wake."
+    version: "0.1.0"
+    authors: ["FloorIsGround"]
+    license: "MIT"
+    side: .Server
+    mc: ["26.4.1"]
+    sdk: "^0.3.25"
+    hooks: [.Shutdown]
+    caps: []
+    deps: []
+    has_services: true
+    provides: ["blood_marrow.sim_sched_host.v1"]
+}

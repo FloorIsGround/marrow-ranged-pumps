@@ -1,0 +1,88 @@
+namespace ranged_pumps
+
+// A chunk hook and the host's readable chunk mirror need not become ready
+// together. In particular a target can reappear during /tick freeze without
+// a second load hook. Share one bounded, backed-off probe per waiting chunk.
+// Probe time counts callbacks only. It never advances the simulation clock.
+priv const KEY_BUDGET: u64 = 32u64
+priv const KEY_PERIOD: u64 = 20u64
+
+@derive(Copy)
+priv struct Probe {
+    priv id: u64
+    priv delay: u64
+    priv await_absence: bool
+}
+
+pub struct Readiness {
+    priv serial: u64
+    priv now: u64
+    priv waiting: Map<ChunkKey, Probe>
+    priv queue: Calendar
+    priv due: Vec<Appointment>
+}
+
+pub fn Readiness.new() -> Readiness {
+    Readiness {
+        serial: 0u64, now: 0u64, waiting: Map.new<ChunkKey, Probe>(),
+        queue: Calendar.new(), due: Vec.new<Appointment>(),
+    }
+}
+
+pub fn Readiness.watch(mut r: Readiness, key: ChunkKey, announced: bool) {
+    if r.waiting.lookup(key) is .Some(old) {
+        if announced {
+            let ready = Probe { id: old.id, delay: 1u64, await_absence: false }
+            let _ = r.waiting.insert(key, ready)
+            r.queue.book(old.id, r.now + 1u64, key)
+        }
+        return
+    }
+    r.serial += 1u64
+    let _ = r.waiting.insert(key, Probe { id: r.serial, delay: 1u64, await_absence: false })
+    r.queue.book(r.serial, r.now + 1u64, key)
+}
+
+// An unload hook can arrive while an old mirror snapshot is still readable.
+// Do not let that snapshot turn into an immediate, spurious owner reload.
+pub fn Readiness.unloading(mut r: Readiness, key: ChunkKey) {
+    let .Some(p) = r.waiting.lookup(key) else { return }
+    p.await_absence = true
+    let _ = r.waiting.insert(key, p)
+}
+
+pub fn Readiness.cancel(mut r: Readiness, key: ChunkKey) {
+    if r.waiting.remove(key) is .Some(p) { r.queue.remove(p.id) }
+}
+
+pub fn World.announce(mut w: World, key: ChunkKey) needs { marrow.WorldRead } {
+    if !w.machines.owners.contains(key) && !w.machines.targets.contains(key) { return }
+    if marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz) {
+        w.probes.cancel(key)
+        w.loaded_chunk(key)
+    } else {
+        w.probes.watch(key, true)
+    }
+}
+
+pub fn World.poll_ready(mut w: World) needs { marrow.WorldRead } {
+    if w.probes.queue.is_empty() { return }
+    w.probes.now += 1u64
+    let now = w.probes.now
+    w.probes.due.clear()
+    let n = w.probes.queue.take_due(now, KEY_BUDGET, mut w.probes.due)
+    for i in 0u64..n {
+        let key = w.probes.due[i].key
+        let .Some(probe) = w.probes.waiting.remove(key) else { continue }
+        if !w.machines.owners.contains(key) && !w.machines.targets.contains(key) { continue }
+        let present = marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz)
+        if present && !probe.await_absence {
+            w.loaded_chunk(key)
+        } else {
+            if !present { probe.await_absence = false }
+            probe.delay = std.num.min(KEY_PERIOD, 2u64 * probe.delay)
+            let _ = w.probes.waiting.insert(key, probe)
+            w.probes.queue.book(probe.id, now + probe.delay, key)
+        }
+    }
+}

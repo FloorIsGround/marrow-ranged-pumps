@@ -1,0 +1,30 @@
+namespace pump_peer
+
+priv fn item(id: str) -> marrow.StackHandle {
+    marrow.StackHandle { key: resource.key_from_bits(prim.id_hash_full(id)), amount: 1i64, aux_val: 0u64 }
+}
+
+// Ask the live RecipeManager for the assembled result and the bucket returns.
+// A diamond in place of the diamond block must fail to produce a pump.
+priv fn recipe_matches() -> bool needs { marrow.WorldRead } {
+    let obsidian = item("minecraft:obsidian")
+    let tool = item("minecraft:iron_pickaxe")
+    let grid = [
+        obsidian, tool, obsidian,
+        item("minecraft:lava_bucket"), item("minecraft:diamond_block"), item("minecraft:water_bucket"),
+        obsidian, tool, obsidian,
+    ]
+    let rest = [marrow.stack_handle_empty(); 9]
+    let pump = marrow.WorldRead.match_crafting(0, 3, 3, grid, mut rest)
+    if !marrow.stack_is(pump, "rangedpumps:pump") || pump.amount != 1i64 { return false }
+    for i in 0u64..9u64 {
+        if i == 3u64 || i == 5u64 {
+            if !marrow.stack_is(rest[i], "minecraft:bucket") || rest[i].amount != 1i64 { return false }
+        } else if !marrow.stack_handle_is_empty(rest[i]) {
+            return false
+        }
+    }
+    grid[4u64] = item("minecraft:diamond")
+    let wrong = marrow.WorldRead.match_crafting(0, 3, 3, grid, mut rest)
+    !marrow.stack_is(wrong, "rangedpumps:pump")
+}

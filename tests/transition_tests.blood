@@ -1,0 +1,135 @@
+namespace ranged_pumps
+
+// The verification script adds this fixture to a temporary test workspace.
+// Only the world blocks and MSAV1 bytes cross the three fresh host instances.
+// Service replies are scripted for this test. The live fleet tests use the
+// optional host and scheduler as separate mods.
+priv fn saved_world() -> Vec<u8> needs { marrow.Core, marrow.Save } {
+    on_world_save()
+    let empty = Vec.new<u8>()
+    let n = marrow.Save.load_blob(save_key(), mut empty.view_of_mut())
+    if n <= 0i64 {
+        assert false
+        return []
+    }
+    let bytes = Vec.filled<u8>(n.to_u64(), 0u8)
+    assert marrow.Save.load_blob(save_key(), mut bytes.view_of_mut()) == n
+    move bytes
+}
+
+priv fn prepare_world(drained: u64) needs { marrow.WorldWrite } {
+    marrow.WorldWrite.set_block(0, 8, -60, 8, 2u32)
+    for i in 0u64..3u64 {
+        let state = if i < drained { 1u32 } else { 3u32 }
+        marrow.WorldWrite.set_block(0, 8, -61 - i.to_i32(), 8, state)
+    }
+}
+
+test "adding and removing the optional service preserves balances, position and remaining loaded ticks" {
+    let a = nozzle()
+    let input = request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 243i64, false)
+    let output = request(a, marrow.PORT_DOMAIN_FLUID, marrow.PORT_IO_OP_EXTRACT, prim.id_hash_full("minecraft:water"), 1i64, false)
+    let bytes = Vec.new<u8>()
+
+    let first = marrow.sim_new()
+    defer marrow.sim_close(move first)
+    fixture(first, a, -64)
+    event_at(first, a)
+    provide { marrow.SimHost(first) } {
+        on_world_load()
+        defer on_shutdown()
+        prepare_world(0u64)
+        on_block_place()
+        run_ticks(1u64)
+        assert io(first, input) == 243i64
+        run_ticks(11u64)
+        assert io(first, output) == 1i64
+        let m = machine(a)
+        assert m.pump.amount == 80999i64 && m.pump.energy == 143i64
+        assert m.scan_at == 17u64 && m.pump.cursor.y == -62 && calls(first) == 0u64
+        bytes = saved_world()
+    }
+
+    let second = marrow.sim_new()
+    defer marrow.sim_close(move second)
+    fixture(second, a, -64)
+    event_at(second, a)
+    handshake(second, 500u64, 1u32)
+    scripted_drain(second, 500u64, 1u64, 1u64)
+    provide { marrow.SimHost(second) } {
+        prepare_world(1u64)
+        assert marrow.Save.save_blob(save_key(), bytes.view_of())
+        on_world_load()
+        defer on_shutdown()
+        run_ticks(1u64)
+        assert machine(a).scan_at == 5u64 && machine(a).pump.amount == 80999i64
+        on_chunk_unload()
+        marrow.sim_set_chunk_loaded(second, 0, 0, 0, false)
+        run_ticks(37u64)
+        assert machine(a).paused && machine(a).scan_at == 4u64
+        marrow.sim_set_chunk_loaded(second, 0, 0, 0, true)
+        on_chunk_load()
+        scripted_drain(second, 538u64, 1u64, 1u64)
+        run_ticks(3u64)
+        assert machine(a).pump.amount == 80999i64 && machine(a).pump.energy == 143i64
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
+        scripted_drain(second, 541u64, 1u64, 1u64)
+        run_ticks(1u64)
+        assert machine(a).pump.amount == 161999i64 && machine(a).pump.energy == 43i64
+        assert marrow.WorldRead.get_block(0, 8, -62, 8) == 1u32
+        scripted_drain(second, 542u64, 1u64, 1u64)
+        run_ticks(1u64)
+        let .Some(lease) = claim() else {
+            assert false
+            return
+        }
+        assert lease.value.confirmed && lease.value.machines.remote.enabled
+        marrow.state_release<World>(move lease)
+        bytes = saved_world()
+    }
+
+    let third = marrow.sim_new()
+    defer marrow.sim_close(move third)
+    fixture(third, a, -64)
+    provide { marrow.SimHost(third) } {
+        prepare_world(2u64)
+        assert marrow.Save.save_blob(save_key(), bytes.view_of())
+        on_world_load()
+        defer on_shutdown()
+        run_ticks(1u64)
+        assert machine(a).scan_at == 7u64 && machine(a).pump.cursor.y == -63
+        input.amount = 57i64
+        assert io(third, input) == 57i64
+        run_ticks(5u64)
+        assert machine(a).pump.amount == 161999i64 && machine(a).pump.energy == 100i64
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 3u32
+        run_ticks(1u64)
+        assert machine(a).pump.amount == 242999i64 && machine(a).pump.energy == 0i64
+        assert marrow.WorldRead.get_block(0, 8, -63, 8) == 1u32 && calls(third) == 0u64
+    }
+}
+
+test "a restore above the pending update cap stays bounded and loses no appointments" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    handshake(s, 100u64, 0u32)
+    let w = World.new()
+    for i in 0u64..4097u64 {
+        let _ = w.machines.add(Pos { dim: 1, x: i.to_i32(), y: 72, z: -3 })
+    }
+    provide { marrow.SimHost(s) } {
+        let seen = 0u64
+        for page in 0u64..17u64 {
+            let n = w.dispatch()
+            assert n == (if page == 16u64 { 1u64 } else { 256u64 })
+            assert !w.machines.remote.enabled && w.machines.remote.outstanding.is_empty()
+            for i in 0u64..n {
+                seen += 1u64
+                assert w.machines.due[i].id == seen && w.machines.due[i].due == 1u64
+            }
+        }
+        assert seen == 4097u64 && w.dispatch() == 0u64
+        // The reset and ping are the only calls. No registration is sent.
+        assert calls(s) == 2u64 && w.machines.queue.is_empty()
+    }
+}

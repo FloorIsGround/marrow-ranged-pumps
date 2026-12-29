@@ -1,0 +1,10 @@
+/build/
+/dist/
+.blood/
+.blood-*/
+*.clot
+*.bmod
+*.marrow
+*.log
+__pycache__/
+.DS_Store

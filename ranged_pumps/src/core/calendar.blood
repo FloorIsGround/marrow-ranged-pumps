@@ -1,0 +1,107 @@
+namespace ranged_pumps
+
+// Standalone baseline. A bucket holds just the ends of a FIFO for one
+// absolute deadline. Each ID owns a single removable link. Repeated wake
+// requests keep the earliest deadline without creating tombstones.
+@derive(Copy, Eq, Hash)
+pub struct ChunkKey {
+    pub dim: i32
+    pub cx: i32
+    pub cz: i32
+}
+
+@derive(Copy, Eq)
+pub struct Appointment {
+    pub id: u64
+    pub due: u64
+    pub key: ChunkKey
+}
+
+@derive(Copy)
+priv struct Line {
+    priv first: u64
+    priv last: u64
+}
+
+@derive(Copy)
+priv struct Link {
+    priv item: Appointment
+    priv prior: u64
+    priv next: u64
+}
+
+pub struct Calendar {
+    priv cursor: u64
+    priv buckets: Map<u64, Line>
+    priv links: Map<u64, Link>
+}
+
+pub fn Calendar.new() -> Calendar {
+    Calendar { cursor: 0u64, buckets: Map.new<u64, Line>(), links: Map.new<u64, Link>() }
+}
+
+pub fn Calendar.len(q: Calendar) -> u64 { q.links.len() }
+pub fn Calendar.is_empty(q: Calendar) -> bool { q.links.is_empty() }
+
+pub fn Calendar.remove(mut q: Calendar, id: u64) {
+    let .Some(node) = q.links.remove(id) else { return }
+    let slot = node.item.due
+    let .Some(line) = q.buckets.remove(slot) else { return }
+    if node.prior == 0u64 {
+        line.first = node.next
+    } else {
+        let .Some(p) = q.links.lookup(node.prior) else { return }
+        p.next = node.next
+        let _ = q.links.insert(node.prior, p)
+    }
+    if node.next == 0u64 {
+        line.last = node.prior
+    } else {
+        let .Some(n) = q.links.lookup(node.next) else { return }
+        n.prior = node.prior
+        let _ = q.links.insert(node.next, n)
+    }
+    if line.first != 0u64 { let _ = q.buckets.insert(slot, line) }
+}
+
+pub fn Calendar.book(mut q: Calendar, id: u64, due: u64, key: ChunkKey) {
+    // IDs start at one. Zero marks the end of the line.
+    if id == 0u64 { return }
+    if q.links.lookup(id) is .Some(existing) {
+        if existing.item.due <= due { return }
+        q.remove(id)
+    }
+    if q.is_empty() || due < q.cursor { q.cursor = due }
+    let line = q.buckets.remove(due) ?? Line { first: id, last: 0u64 }
+    if line.last != 0u64 {
+        let .Some(tail) = q.links.lookup(line.last) else { return }
+        tail.next = id
+        let _ = q.links.insert(line.last, tail)
+    }
+    let item = Appointment { id, due, key }
+    let _ = q.links.insert(id, Link { item, prior: line.last, next: 0u64 })
+    line.last = id
+    let _ = q.buckets.insert(due, line)
+}
+
+// Call once per advancing tick. Partial buckets stay ahead of later work.
+// An empty calendar starts at the next booking even after a long idle period.
+pub fn Calendar.take_due(mut q: Calendar, now: u64, limit: u64, mut out: Vec<Appointment>) -> u64 {
+    let count = 0u64
+    while count < limit && !q.is_empty() && q.cursor <= now {
+        let .Some(line) = q.buckets.lookup(q.cursor) else {
+            q.cursor += 1u64
+            continue
+        }
+        let .Some(node) = q.links.lookup(line.first) else { break }
+        out.push(node.item)
+        q.remove(line.first)
+        count += 1u64
+    }
+    count
+}
+
+pub fn Calendar.booking(q: Calendar, id: u64) -> Option<Appointment> {
+    let .Some(node) = q.links.lookup(id) else { return .None }
+    .Some(node.item)
+}

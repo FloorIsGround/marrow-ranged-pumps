@@ -1,0 +1,164 @@
+namespace ranged_pumps
+
+// Keep fractional mB in the tank so even a one-droplet withdrawal is exact.
+pub const PER_MB: i64 = 81i64
+pub const BUCKET: i64 = 81_000i64
+pub const MAX_CONFIG: i64 = 2_147_483_647i64
+pub const MAX_RANGE: u32 = 1024u32
+
+@derive(Copy, Eq)
+pub struct Settings {
+    pub range: u32
+    pub interval: u64
+    pub tank: i64
+    pub battery: i64
+    pub move_fe: i64
+    pub drain_fe: i64
+    pub uses_fe: bool
+    pub replace: bool
+}
+
+pub fn Settings.defaults() -> Settings {
+    Settings {
+        range: 64u32, interval: 8u64, tank: 32i64 * BUCKET, battery: 32000i64,
+        move_fe: 0i64, drain_fe: 100i64, uses_fe: true, replace: true,
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Pos {
+    pub dim: i32
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+pub fn Pos.chunk(p: Pos) -> ChunkKey {
+    ChunkKey { dim: p.dim, cx: p.x >> 4i32, cz: p.z >> 4i32 }
+}
+
+// One vertical column at a time. Ring zero is the center. Each other ring
+// starts in the northwest and enumerates its four half-open sides clockwise.
+@derive(Copy, Eq)
+pub struct Cursor {
+    pub ring: u32
+    pub edge_index: u32
+    pub y: i32
+}
+
+pub fn Cursor.start(at: Pos) -> Cursor {
+    Cursor { ring: 0u32, edge_index: 0u32, y: at.y - 1i32 }
+}
+
+pub fn Cursor.target(c: Cursor, at: Pos) -> Pos {
+    let r = c.ring.to_i32()
+    let n = c.edge_index.to_i32()
+    let (dx, dz) = if n < 2i32 * r {
+        (n - r, -r)
+    } else if n < 4i32 * r {
+        (r, n - 3i32 * r)
+    } else if n < 6i32 * r {
+        (5i32 * r - n, r)
+    } else {
+        (-r, 7i32 * r - n)
+    }
+    Pos { dim: at.dim, x: at.x + dx, y: c.y, z: at.z + dz }
+}
+
+pub fn Cursor.done(c: Cursor, at: Pos, floor: i32, cfg: Settings) -> bool {
+    // GameTest in 1.3.0 visits the outer ring numbered range + 1.
+    at.y <= floor || c.ring > cfg.range + 1u32
+}
+
+pub fn Cursor.advance(mut c: Cursor, at: Pos, floor: i32) {
+    if c.y > floor {
+        c.y -= 1i32
+        return
+    }
+    c.y = at.y - 1i32
+    c.edge_index += 1u32
+    if c.edge_index >= 8u32 * c.ring {
+        c.ring += 1u32
+        c.edge_index = 0u32
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Gate { Ready, Redstone, Full, Energy, Finished }
+
+@derive(Copy, Eq)
+pub struct Pump {
+    pub at: Pos
+    pub cursor: Cursor
+    pub amount: i64
+    pub fluid: u64
+    pub energy: i64
+}
+
+pub fn Pump.new(at: Pos) -> Pump {
+    Pump { at, cursor: Cursor.start(at), amount: 0i64, fluid: 0u64, energy: 0i64 }
+}
+
+pub fn Pump.gate(p: Pump, cfg: Settings, floor: i32, redstone: bool) -> Gate {
+    if redstone { return .Redstone }
+    if p.cursor.done(p.at, floor, cfg) { return .Finished }
+    if cfg.tank - p.amount < BUCKET { return .Full }
+    if cfg.uses_fe && (p.energy < cfg.move_fe || (p.energy == 0i64 && cfg.drain_fe > 0i64)) {
+        return .Energy
+    }
+    .Ready
+}
+
+/// The host must confirm the world write before applying a Collect plan.
+/// Incompatible sources are skipped intact. Insufficient FE never skips a
+/// payable source or takes a partial payment.
+@derive(Copy, Eq)
+pub enum Plan {
+    Skip
+    Wait
+    Collect { fluid: u64 }
+}
+
+pub fn Pump.plan(p: Pump, cfg: Settings, source: u64) -> Plan {
+    if cfg.tank - p.amount < BUCKET || (cfg.uses_fe && p.energy < cfg.move_fe) {
+        return .Wait
+    }
+    if source == 0u64 || (p.amount > 0i64 && p.fluid != source) {
+        return .Skip
+    }
+    if cfg.uses_fe && p.energy < cfg.move_fe + cfg.drain_fe { return .Wait }
+    .Collect { fluid: source }
+}
+
+pub fn Pump.commit(mut p: Pump, cfg: Settings, floor: i32, plan: Plan) {
+    if plan == .Wait { return }
+    let cost = cfg.move_fe
+    if plan is .Collect { fluid } {
+        p.amount += BUCKET
+        p.fluid = fluid
+        cost += cfg.drain_fe
+    }
+    if cfg.uses_fe { p.energy -= cost }
+    p.cursor.advance(p.at, floor)
+}
+
+pub fn Pump.take(mut p: Pump, fluid: u64, requested: i64) -> i64 {
+    if fluid == 0u64 || p.fluid != fluid || requested <= 0i64 { return 0i64 }
+    let actual = std.num.min(requested, p.amount)
+    p.amount -= actual
+    if p.amount == 0i64 { p.fluid = 0u64 }
+    actual
+}
+
+pub fn Pump.transfer_fe(mut p: Pump, cfg: Settings, insert: bool, requested: i64) -> i64 {
+    if !cfg.uses_fe || requested <= 0i64 { return 0i64 }
+    if insert {
+        let actual = std.num.min(requested, std.num.max(0i64, cfg.battery - p.energy))
+        p.energy += actual
+        actual
+    } else {
+        let actual = std.num.min(requested, p.energy)
+        p.energy -= actual
+        actual
+    }
+}

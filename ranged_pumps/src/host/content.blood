@@ -1,0 +1,34 @@
+namespace ranged_pumps
+
+pub const PUMP_ID: str = "rangedpumps:pump"
+
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    pack.add_block("rangedpumps", "pump", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 1.9f32, blast_res: 1.9f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: content.TOOL_PICKAXE,
+        render_layer: content.RENDER_SOLID, flags: content.BLK_OPAQUE,
+        state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0xff394455u32,
+    })
+    let extra = content.block_extras_default()
+    extra.flags = content.MBLX_NEIGHBOR_EVENT
+    extra.push_reaction = content.PUSH_IMMOVEABLE
+    let _ = pack.set_block_extras("rangedpumps", "pump", extra)
+    let _ = pack.set_block_sound("rangedpumps", "pump", .Stone)
+
+    let tab = content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        title_off: 0u32, title_len: 0u32, icon_item_id: content.CREATIVE_TAB_ICON_NONE,
+        sort_order: 500u16, flags: 0u16,
+    }
+    pack.add_creative_tab_with_icon("rangedpumps", "main", "itemGroup.rangedpumps.main", tab, "rangedpumps", "pump")
+    pack.add_item_in_tab("rangedpumps", "pump", content.ItemDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        category: content.ITEM_BLOCK_ITEM, block_id: 1u32, max_stack: 64u16,
+        durability: 0u32, rarity: content.RARITY_COMMON, flags: 0u32,
+        attack_dmg: 0.0f32, attack_speed: 0.0f32, mining_speed: 1.0f32,
+        harvest_tier: 0u8, enchantability: 0u16, armor_slot: content.ARMOR_NONE,
+        armor_pts: 0.0f32, toughness: 0.0f32, knockback_res: 0.0f32, energy_cap: 0u64,
+        nutrition: 0u16, saturation: 0.0f32, model_id: 0u32, tab_id: content.CREATIVE_TAB_UNASSIGNED,
+    }, "rangedpumps", "main")
+}

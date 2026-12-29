@@ -1,0 +1,61 @@
+namespace pump_fault
+
+// Scripted service fault for one disposable pump. This fixture has no tick
+// hook, simulation clock, machine scheduler, world access or persistent data.
+@derive(Copy)
+priv struct Scenario {
+    priv node: u64
+    priv due: u64
+    priv responses: u32
+}
+
+priv fn scenario() -> Scenario { Scenario { node: 0u64, due: 0u64, responses: 0u32 } }
+
+priv fn reply(size: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(size, 0u8)
+    out[0u64] = 1u8
+    move out
+}
+
+pub fn on_service_call(_slot: u32, _caps: u64, service: u64, op: u16, req: [u8]) -> Vec<u8> needs { marrow.Core } {
+    if service != marrow.service_hash("blood_marrow.sim_sched_host.v1") { return [] }
+    let .Some(lease) = marrow.state_claim_server<Scenario>(scenario) else { return [] }
+    defer marrow.state_release<Scenario>(move lease)
+    if lease.value.responses >= 2u32 {
+        marrow.Core.log(.Error, "PUMP_FAULT_REPEAT")
+        return []
+    }
+    if op == 5u16 { return reply(4u64) }
+    if op == 1u16 {
+        let out = reply(24u64)
+        out[10u64] = 3u8
+        wire.put_u64_le(mut out.view_of_mut(), 16u64, 100u64)
+        return move out
+    }
+    if op == 2u16 && req.len() == 36u64 {
+        lease.value.node = wire.get_u64_le(req, 4u64)
+        lease.value.due = wire.get_u64_le(req, 24u64)
+        let out = reply(8u64)
+        out[4u64] = 1u8
+        return move out
+    }
+    if op == 4u16 && lease.value.node != 0u64 {
+        lease.value.responses += 1u32
+        if lease.value.responses == 1u32 {
+            let out = reply(40u64)
+            out[4u64] = 1u8
+            out[35u64] = 5u8
+            wire.put_u64_le(mut out.view_of_mut(), 8u64, lease.value.due)
+            wire.put_u64_le(mut out.view_of_mut(), 16u64, lease.value.node)
+            wire.put_u64_le(mut out.view_of_mut(), 24u64, 999u64)
+            return move out
+        }
+        marrow.Core.log(.Info, "PUMP_FAULT_MISSING_ID")
+        let out = reply(16u64)
+        wire.put_u64_le(mut out.view_of_mut(), 8u64, lease.value.due)
+        return move out
+    }
+    []
+}
+
+pub fn on_shutdown() needs { marrow.Core } { marrow.state_drop_server<Scenario>() }

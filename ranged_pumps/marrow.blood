@@ -1,0 +1,21 @@
+Mod {
+    id: "ranged-pumps"
+    name: "Ranged Pumps for Marrow (unofficial)"
+    description: "A configurable, redstone-controlled pump that scans down through loaded chunks, stores one liquid and outputs to adjacent fluid ports."
+    authors: ["FloorIsGround"]
+    version: "0.1.0"
+    license: "MIT"
+    sdk: "^0.3.25"
+    mc: ["26.4.1"]
+    namespaces: ["rangedpumps"]
+    side: .Both
+    keeps_state: true
+    caps: [.WorldRead, .WorldWrite, .Machine, .Save]
+    hooks: [
+        .Init, .Shutdown, .WorldLoad, .WorldSave, .ConfigReload, .ServerTick,
+        .BlockPlace, .BlockBreakCommitted, .BlockInteract, .BlockEvent,
+        .ChunkLoad, .ChunkUnload, .PortIo,
+    ]
+    deps: []
+    optional_deps: ["marrow-sim-host"]
+}

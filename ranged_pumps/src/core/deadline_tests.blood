@@ -1,0 +1,68 @@
+namespace ranged_pumps
+
+test "provider deadlines coalesce, count overdue work, and retire exactly once" {
+    let s = Schedule.new()
+    let a = site()
+    let m = s.add(a)
+    s.use_provider(700u64)
+    assert s.queue.is_empty()
+    assert s.remote.provider_tick(1u64) == .Some(700u64)
+    assert s.remote.provider_tick(9u64) == .Some(708u64)
+    assert s.remote.provider_tick(0u64).is_none()
+    for _ in 0u64..100u64 { s.wake(m) }
+    assert s.remote.updates.len() == 1u64
+    assert s.begin(false, 256u64) == 0u64 && s.now == 0u64
+    assert s.begin(true, 256u64) == 1u64
+    s.remote.updates.clear()
+    assert s.accept(700u64, [m.id], 1u64)
+    assert !s.accept(700u64, [m.id], 1u64)
+    assert s.due.len() == 1u64 && s.due[0u64].id == m.id
+    m.scan_at = 9u64
+    s.finish(m)
+    assert s.begin(true, 256u64) == 0u64
+    s.wake(m)
+    assert s.remote.updates.len() == 1u64
+    assert s.begin(true, 0u64) == 0u64
+    assert s.begin(true, 256u64) == 1u64
+    assert s.accept(703u64, [m.id], 1u64)
+    assert s.due[0u64].due == 3u64
+    s.finish(m)
+    let _ = s.remove(a)
+    assert s.remote.outstanding.is_empty()
+    let .Some(cancel) = s.remote.updates.lookup(m.id) else {
+        assert false
+        return
+    }
+    assert cancel.due == 0u64
+    for _ in 0u64..12u64 { assert s.begin(true, 256u64) == 0u64 }
+}
+
+test "early, missing, duplicate and unknown IDs never partially consume a batch" {
+    let s = Schedule.new()
+    s.use_provider(19u64)
+    for x in 0u64..3u64 {
+        let _ = s.add(Pos { dim: 0, x: x.to_i32(), y: 90, z: 0 })
+    }
+    assert s.begin(true, 3u64) == 3u64
+    assert s.accept(19u64, [1u64, 2u64, 3u64], 3u64)
+    for a in s.due.view_of().to_vec() {
+        let .Some(m) = s.nodes.lookup(a.id) else {
+            assert false
+            return
+        }
+        m.scan_at = if m.id == 3u64 { 5u64 } else { 2u64 }
+        s.finish(m)
+    }
+    assert s.begin(true, 256u64) == 2u64
+    assert !s.accept(20u64, [1u64], 2u64)
+    assert !s.accept(19u64, [1u64, 2u64], 2u64)
+    assert !s.accept(20u64, [1u64, 3u64], 2u64)
+    assert !s.accept(20u64, [1u64, 1u64], 2u64)
+    assert !s.accept(20u64, [1u64, 404u64], 2u64)
+    assert s.due.is_empty() && s.remote.outstanding.len() == 3u64
+    assert s.fallback(256u64) == 2u64
+    assert !s.remote.enabled && s.due[0u64].id == 1u64 && s.due[1u64].id == 2u64
+    assert s.begin(true, 256u64) == 0u64
+    assert s.begin(true, 256u64) == 0u64
+    assert s.begin(true, 256u64) == 1u64 && s.due[0u64].id == 3u64
+}

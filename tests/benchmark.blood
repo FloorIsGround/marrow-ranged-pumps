@@ -1,0 +1,69 @@
+namespace ranged_pumps
+
+priv fn scheduled(mut s: Schedule, cfg: Settings) -> (u64, u64) {
+    let start = std.perf.now_ns()
+    let count = 0u64
+    for _ in 0u64..TICKS {
+        let n = s.begin(true, 256u64)
+        count += n
+        for j in 0u64..n {
+            let .Some(m) = s.nodes.lookup(s.due[j].id) else { return (0u64, 0u64) }
+            if m.pump.gate(cfg, -64, false) == .Ready {
+                step(mut m.pump, cfg)
+                m.scan_at = s.now + cfg.interval
+            }
+            m.reason = m.pump.gate(cfg, -64, false)
+            s.finish(m)
+        }
+    }
+    let _ = count.black_box()
+    (std.perf.now_ns() - start, count)
+}
+
+priv fn run_case(total: u64, active: u64, trial: u64) -> bool needs { std.sys.Stdio } {
+    let all = Vec.new<Pump>()
+    let s = Schedule.new()
+    let cfg = Settings.defaults()
+    cfg.move_fe = 1i64
+    for i in 0u64..total {
+        let p = Pos { dim: 0, x: i.to_i32(), y: 260, z: 1 }
+        let m = s.add(p)
+        if i < active { m.pump.energy = cfg.battery }
+        m.reason = m.pump.gate(cfg, -64, false)
+        s.finish(m)
+        all.push(m.pump)
+    }
+    let poll_ns = 0u64
+    if trial % 2u64 == 0u64 { poll_ns = normal(mut all, cfg) }
+    let (wake_ns, visits) = scheduled(mut s, cfg)
+    if trial % 2u64 == 1u64 { poll_ns = normal(mut all, cfg) }
+    if visits != active * TICKS / cfg.interval || wake_ns == 0u64 { return false }
+    for i in 0u64..total {
+        let .Some(m) = s.nodes.lookup(i + 1u64) else { return false }
+        if m.pump != all[i] { return false }
+    }
+    if trial > 0u64 {
+        let row = "${total} ${active} ${TICKS} ${visits} ${poll_ns} ${wake_ns}\n"
+        let ok = try {
+            std.sys.Stdio.write_out(row)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        for i in 0u64..8u64 {
+            if !run_case(4096u64, 0u64, i) || !run_case(4096u64, 32u64, i) ||
+                !run_case(4096u64, 192u64, i) || !run_case(192u64, 192u64, i) {
+                std.sys.Stdio.eprintln("Schedule and normal-tick result mismatch.")
+                return 1u8
+            }
+        }
+        0u8
+    }
+}

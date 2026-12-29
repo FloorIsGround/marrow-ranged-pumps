@@ -1,0 +1,280 @@
+namespace ranged_pumps
+
+pub const WORK_PER_TICK: u64 = 256u64
+priv const CHANGE_BATCH: u64 = 256u64
+
+pub struct World {
+    pub machines: Schedule
+    pub probes: Readiness
+    pub batch: Vec<WakeUpdate>
+    pub started: bool
+    pub confirmed: bool
+    pub cfg: Settings
+    pub ids: BlockIds
+    pub writes: Set<Pos>
+    pub changes: Vec<marrow.BlockChange>
+    pub cursor: u64
+    pub epoch: u64
+    pub ready: bool
+    pub locked: bool
+    pub reload: bool
+    pub dirty: bool
+    pub saved_at: u64
+}
+
+pub fn World.new() -> World {
+    World {
+        machines: Schedule.new(), probes: Readiness.new(),
+        batch: Vec.new<WakeUpdate>(), started: false, confirmed: false, cfg: Settings.defaults(), ids: BlockIds.empty(),
+        writes: Set.new<Pos>(), changes: Vec.filled<marrow.BlockChange>(CHANGE_BATCH, marrow.block_change_empty()),
+        cursor: 0u64, epoch: 0u64, ready: false, locked: false, reload: false, dirty: false, saved_at: 0u64,
+    }
+}
+
+pub fn is_pump(a: Pos, ids: BlockIds) -> bool needs { marrow.WorldRead } {
+    let state = marrow.WorldRead.get_block(a.dim, a.x, a.y, a.z)
+    if state == 0u32 || state == marrow.BLOCK_UNLOADED { return false }
+    if state == ids.pump { return true }
+    if marrow.WorldRead.block_meta(state) is .Some(meta) {
+        return meta.block_hash == prim.id_hash_full(PUMP_ID)
+    }
+    false
+}
+
+pub fn powered(at: Pos) -> bool needs { marrow.WorldRead } {
+    // The host's redstone_get is a sampled neighbor signal. Its first read
+    // primes the watch and may be zero, so check direct faces as well.
+    if marrow.WorldRead.redstone_get(at.dim, at.x, at.y, at.z) > 0u8 { return true }
+    for face in 0u64..6u64 {
+        let q = neighbor(at, face.to_u8())
+        if !loaded(q) { continue }
+        let (weak, strong) = marrow.WorldRead.redstone_signal(q.dim, q.x, q.y, q.z, face.to_u8() ^ 1u8)
+        if weak > 0u8 || strong > 0u8 { return true }
+    }
+    false
+}
+
+// A waterlogged slab also reports a source. Require the actual free-standing
+// fluid block, and verify the live bucket result before replacing it.
+pub fn source_at(q: Pos) -> u64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let state = marrow.WorldRead.get_block(q.dim, q.x, q.y, q.z)
+    if state == 0u32 || state == marrow.BLOCK_UNLOADED || (facts(state) & marrow.BLOCK_FLUID_SOURCE) == 0u32 {
+        return 0u64
+    }
+    let .Some(info) = marrow.WorldWrite.fluid_pickup_block(q.dim, q.x, q.y, q.z, true) else { return 0u64 }
+    if info.amount_mb != 1000u32 || info.fluid_hash == 0u64 { return 0u64 }
+    if marrow.WorldRead.fluid_to_block(info.fluid_hash) != .Some(state) { return 0u64 }
+    info.fluid_hash
+}
+
+pub fn World.forget(mut w: World, at: Pos) needs { marrow.WorldWrite } {
+    if w.machines.remove(at) is .Some(m) {
+        if m.ports { disconnect(at) }
+        w.dirty = true
+    }
+}
+
+pub fn World.add(mut w: World, at: Pos) needs { marrow.WorldRead } {
+    if !w.ready || w.machines.positions.contains(at) { return }
+    let m = w.machines.add(at)
+    m.observed_seq = marrow.WorldRead.block_change_status().latest_seq
+    w.machines.store(m)
+    let _ = marrow.WorldRead.redstone_get(at.dim, at.x, at.y, at.z)
+    w.dirty = true
+}
+
+pub fn World.notify(mut w: World, at: Pos) {
+    let .Some(m) = w.machines.find(at) else { return }
+    if m.paused { return }
+    if m.pump.amount > 0i64 { m.push_at = w.machines.now + 1u64 }
+    w.machines.store(m)
+    w.machines.wake(m)
+}
+
+pub fn World.unload(mut w: World, key: ChunkKey) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !w.machines.owners.contains(key) && !w.machines.targets.contains(key) { return }
+    w.suspend(key, w.machines.now)
+    if marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz) { w.probes.unloading(key) }
+}
+
+priv fn World.suspend(mut w: World, key: ChunkKey, through: u64) needs { marrow.WorldWrite } {
+    let .Some(ids) = w.machines.owners.lookup(key) else { return }
+    w.probes.watch(key, false)
+    for id in ids.items_view() {
+        let .Some(m) = w.machines.nodes.lookup(id) else { continue }
+        w.machines.leave_target(mut m)
+        m.pause(through, w.cfg.interval)
+        if m.ports { disconnect(m.pump.at) }
+        m.ports = false
+        w.machines.finish(m)
+    }
+    w.dirty = true
+}
+
+pub fn World.loaded_chunk(mut w: World, key: ChunkKey) {
+    if w.machines.owners.lookup(key) is .Some(ids) {
+        for id in ids.items_view() {
+            let .Some(m) = w.machines.nodes.lookup(id) else { continue }
+            if !m.paused { continue }
+            m.resume(w.machines.now)
+            w.machines.store(m)
+            w.machines.wake(m)
+        }
+    }
+    // Detach the complete set before waking anybody. Mutating the index
+    // during traversal could strand a second pump waiting on the same key.
+    if w.machines.targets.remove(key) is .Some(ids) {
+        for id in ids.items_view() {
+            let .Some(m) = w.machines.nodes.lookup(id) else { continue }
+            if m.waiting != .Some(key) { continue }
+            m.waiting = .None
+            w.machines.store(m)
+            w.machines.wake(m)
+        }
+    }
+}
+
+pub fn World.configure(mut w: World) needs { marrow.Save, marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let cfg = settings()
+    w.ids = resolve_blocks(cfg)
+    let ids = w.machines.nodes.keys_view().to_vec()
+    for id in ids.view_of() {
+        let .Some(m) = w.machines.nodes.lookup(id) else { continue }
+        let delay = std.num.min(cfg.interval, m.delay(w.machines.now, w.cfg.interval))
+        m.scan_at = if m.paused { delay } else { w.machines.now + delay }
+        if m.ports { disconnect(m.pump.at) }
+        m.ports = false
+        w.machines.leave_target(mut m)
+        w.machines.store(m)
+        w.notify(m.pump.at)
+    }
+    w.cfg = cfg
+    w.reload = false
+}
+
+// Player placement and neighbor events take the fast path. The bounded
+// change stream also sees command placements which can bypass player hooks.
+pub fn World.read_changes(mut w: World) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let status = marrow.WorldRead.block_change_status()
+    if w.epoch != status.reset_epoch || w.cursor > status.latest_seq {
+        w.epoch = status.reset_epoch
+        w.cursor = 0u64
+        let ids = w.machines.nodes.keys_view().to_vec()
+        for id in ids.view_of() {
+            let .Some(m) = w.machines.nodes.lookup(id) else { continue }
+            m.observed_seq = 0u64
+            w.machines.store(m)
+        }
+    }
+    if status.latest_seq == w.cursor { return }
+    let count = marrow.WorldRead.block_changes(w.cursor, mut w.changes.view_of_mut())
+    for i in 0u64..count.to_u64() {
+        let c = w.changes[i]
+        w.cursor = c.seq
+        let at = Pos { dim: c.dim, x: c.x, y: c.y, z: c.z }
+        if c.state != 0u32 && c.state == w.ids.pump {
+            if !w.machines.positions.contains(at) && loaded(at) && is_pump(at, w.ids) { w.add(at) }
+        } else if !w.machines.nodes.is_empty() {
+            // A command can erase and replace a sleeping pump in one tick.
+            // A change older than this instance must never erase its tank.
+            if w.machines.find(at) is .Some(m) {
+                if c.seq > m.observed_seq { w.forget(at) }
+            }
+        }
+    }
+    if count == 0u32 { w.cursor = status.latest_seq }
+}
+
+priv fn scan(mut w: World, mut m: Machine, floor: i32) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    let q = m.pump.cursor.target(m.pump.at)
+    if !loaded(q) {
+        w.machines.park_target(mut m, q.chunk())
+        w.probes.watch(q.chunk(), false)
+        return false
+    }
+    w.machines.leave_target(mut m)
+    let fluid = if w.writes.contains(q) { 0u64 } else { source_at(q) }
+    let plan = m.pump.plan(w.cfg, fluid)
+    if plan == .Wait {
+        m.reason = .Energy
+        return false
+    }
+    if plan is .Collect { .. } {
+        if w.ids.replacement == marrow.BLOCK_UNLOADED ||
+            !marrow.WorldWrite.set_block_flags(q.dim, q.x, q.y, q.z, w.ids.replacement, UPDATE_FLAGS) {
+            // Keep the cursor and all balances intact on a failed write.
+            m.scan_at = w.machines.now + w.cfg.interval
+            return false
+        }
+        let _ = w.writes.insert(q)
+        m.push_at = w.machines.now + 1u64
+    }
+    m.pump.commit(w.cfg, floor, plan)
+    m.scan_at = w.machines.now + w.cfg.interval
+    m.reason = m.pump.gate(w.cfg, floor, false)
+    true
+}
+
+pub fn World.service(mut w: World, id: u64) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(m) = w.machines.nodes.lookup(id) else { return }
+    let a = m.pump.at
+    let now = w.machines.now
+    if m.paused { return }
+    if !loaded(a) {
+        // A restored machine may not yet have an owner chunk. This tick
+        // was unavailable, so none of its remaining delay was consumed.
+        w.suspend(a.chunk(), now - 1u64)
+        return
+    }
+    if !is_pump(a, w.ids) {
+        w.forget(a)
+        return
+    }
+    let .Some(bounds) = marrow.WorldRead.world_info(a.dim) else {
+        w.machines.arm(m, now + 20u64)
+        return
+    }
+    if !m.ports {
+        m.ports = connect(m.pump, w.cfg)
+        if !m.ports {
+            w.machines.arm(m, now + 20u64)
+            return
+        }
+    }
+    let previous = m.pump
+    if m.push_at != 0u64 && now >= m.push_at {
+        let _ = push(mut m, w.ids, now, mut w.writes)
+    }
+    let gated = m.reason != .Ready || m.waiting.is_some()
+    m.reason = m.pump.gate(w.cfg, bounds.min_y, powered(a))
+    if m.reason == .Ready {
+        if gated { m.scan_at = next_phase(m.scan_at, now, w.cfg.interval) }
+        if now >= m.scan_at {
+            let _ = scan(mut w, mut m, bounds.min_y)
+        }
+    }
+    if m.pump != previous {
+        w.dirty = true
+        marrow.Core.note_sim_activity()
+        if m.pump.energy != previous.energy || m.pump.amount != previous.amount || m.pump.fluid != previous.fluid {
+            publish(m.pump, w.cfg)
+        }
+    }
+    w.machines.finish(m)
+}
+
+pub fn World.tick(mut w: World) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    w.read_changes()
+    w.poll_ready()
+    if w.started && !w.machines.remote.enabled && w.machines.nodes.is_empty() { return }
+    let .Some(ts) = marrow.WorldRead.server_tick_state() else { return }
+    if !ts.runs_normally { return }
+    let n = w.dispatch()
+    if n == 0u64 { return }
+    w.writes.clear()
+    for i in 0u64..n {
+        let id = w.machines.due[i].id
+        w.service(id)
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "pump_peer"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [Dep { name: "marrow", caps: [] }, Dep { name: "prim", caps: [] }, Dep { name: "resource", caps: [] }]
+}

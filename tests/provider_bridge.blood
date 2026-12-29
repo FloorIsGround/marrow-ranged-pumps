@@ -1,0 +1,26 @@
+namespace ranged_pumps
+
+// In-process test bridge. Run the unmodified service hook against a separate
+// SimHost, so the provider and the consumer own independent state leases.
+priv layer Provider(peer: std.sync.Shared<std.sync.Mutex<marrow.SimState>>): marrow.Core needs { marrow.Core } {
+    fn service_exists(service_hash: u64) -> bool {
+        service_hash == marrow.service_hash("blood_marrow.sim_sched_host.v1")
+    }
+    fn service_call(service_hash: u64, op: u16, req: [u8], mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(peer) } {
+            let reply = marrow_sim_host.on_service_call(11u32, 0u64, service_hash, op, req)
+            if reply.len() > out.len() { return marrow.SERVICE_ERR_TOO_SMALL }
+            for i in 0u64..reply.len() { out[i] = reply[i] }
+            reply.len().to_i64()
+        }
+    }
+    ..
+}
+
+priv fn host_init(peer: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(peer) } { marrow_sim_host.on_init() }
+}
+
+priv fn host_close(peer: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(peer) } { marrow_sim_host.on_shutdown() }
+}

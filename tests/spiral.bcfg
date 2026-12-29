@@ -1,0 +1,6 @@
+useEnergy = true
+energyUsagePerMove = 1
+energyUsagePerDrain = 0
+speed = 1
+range = 33
+blockIdToReplaceLiquidsWith = "minecraft:andesite"

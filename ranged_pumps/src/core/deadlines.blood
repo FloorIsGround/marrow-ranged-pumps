@@ -1,0 +1,110 @@
+namespace ranged_pumps
+
+// In service mode the provider, not the local calendar, selects due IDs.
+// Keep the exact deadline of each registered ID and a count per tick. This
+// detects missing work in O(1) and lets a failed session switch back safely.
+// Only the last change per ID needs to cross the service boundary.
+pub struct Deadlines {
+    pub enabled: bool
+    pub origin: u64
+    pub local_start: u64
+    pub outstanding: Map<u64, Appointment>
+    pub updates: Map<u64, Appointment>
+    priv counts: Map<u64, u64>
+    priv eligible: u64
+    priv checked: Set<u64>
+}
+
+pub fn Deadlines.new() -> Deadlines {
+    Deadlines {
+        enabled: false, origin: 0u64, local_start: 0u64,
+        outstanding: Map.new<u64, Appointment>(), updates: Map.new<u64, Appointment>(),
+        counts: Map.new<u64, u64>(), eligible: 0u64, checked: Set.new<u64>(),
+    }
+}
+
+pub fn Deadlines.provider_tick(d: Deadlines, local: u64) -> Option<u64> {
+    if local < d.local_start { return .None }
+    let delta = local - d.local_start
+    if delta >= std.u64.MAX - d.origin { return .None }
+    .Some(d.origin + delta)
+}
+
+pub fn Deadlines.cancel(mut d: Deadlines, id: u64, now: u64) {
+    let .Some(a) = d.outstanding.remove(id) else { return }
+    if a.due <= now {
+        d.eligible -= 1u64
+    } else {
+        let count = d.counts.remove(a.due) ?? 0u64
+        if count > 1u64 { let _ = d.counts.insert(a.due, count - 1u64) }
+    }
+    // Zero is reserved for cancellation. A pump's first tick is one.
+    a.due = 0u64
+    let _ = d.updates.insert(id, a)
+}
+
+pub fn Deadlines.book(mut d: Deadlines, a: Appointment, now: u64) {
+    if d.outstanding.lookup(a.id) is .Some(old) {
+        if old.due <= a.due { return }
+        d.cancel(a.id, now)
+    }
+    if a.due <= now {
+        d.eligible += 1u64
+    } else {
+        let n = d.counts.lookup(a.due) ?? 0u64
+        let _ = d.counts.insert(a.due, n + 1u64)
+    }
+    let _ = d.outstanding.insert(a.id, a)
+    let _ = d.updates.insert(a.id, a)
+}
+
+pub fn Deadlines.advance(mut d: Deadlines, tick: u64, budget: u64) -> u64 {
+    d.eligible += d.counts.remove(tick) ?? 0u64
+    std.num.min(d.eligible, budget)
+}
+
+pub fn Schedule.use_provider(mut s: Schedule, provider_now: u64) {
+    s.remote = Deadlines.new()
+    s.remote.origin = provider_now
+    s.remote.local_start = s.now + 1u64
+    s.remote.enabled = true
+    for id in s.nodes.keys_view() {
+        if s.queue.booking(id) is .Some(item) {
+            s.remote.book(item, s.now)
+        }
+    }
+    s.queue = Calendar.new()
+}
+
+// Validate the whole response before retiring a single appointment. The host
+// still rechecks the owner block, loaded chunks, redstone and balances before
+// any effect. A duplicate, stale or early ID invalidates the entire batch.
+pub fn Schedule.accept(mut s: Schedule, tick: u64, ids: [u64], expected: u64) -> bool {
+    if !s.remote.enabled || s.remote.provider_tick(s.now) != .Some(tick) ||
+        ids.len() != expected || expected > s.remote.eligible { return false }
+    s.remote.checked.clear()
+    for id in ids {
+        let .Some(item) = s.remote.outstanding.lookup(id) else { return false }
+        if item.due > s.now || !s.remote.checked.insert(id) { return false }
+        let .Some(m) = s.nodes.lookup(id) else { return false }
+        if m.paused || m.pump.at.chunk() != item.key { return false }
+    }
+    for id in ids {
+        if s.remote.outstanding.remove(id) is .Some(item) { s.due.push(item) }
+    }
+    s.remote.eligible -= expected
+    true
+}
+
+pub fn Schedule.fallback(mut s: Schedule, budget: u64) -> u64 {
+    // The provider may have consumed some or all of a rejected response.
+    // Rebuild once from local records before performing any gameplay work.
+    s.due.clear()
+    let ids = s.remote.outstanding.keys_view().to_vec()
+    ids.sort()
+    for id in ids.view_of() {
+        if s.remote.outstanding.lookup(id) is .Some(a) { s.queue.book(id, a.due, a.key) }
+    }
+    s.remote = Deadlines.new()
+    s.queue.take_due(s.now, budget, mut s.due)
+}

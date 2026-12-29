@@ -1,0 +1,117 @@
+namespace ranged_pumps
+
+// Optional three-way comparison. The provider uses the real wire client and
+// service handler. Exclude the harness frame advance. Measure the service's
+// shared clock hook separately from the consumer's calls on that clock.
+priv fn advance_synthetic(mut w: World, cfg: Settings) -> u64 needs { marrow.Core } {
+    let n = w.dispatch()
+    for j in 0u64..n {
+        let .Some(m) = w.machines.nodes.lookup(w.machines.due[j].id) else { return 999999u64 }
+        if m.pump.gate(cfg, -64, false) == .Ready {
+            step(mut m.pump, cfg)
+            m.scan_at = w.machines.now + cfg.interval
+        }
+        m.reason = m.pump.gate(cfg, -64, false)
+        w.machines.finish(m)
+    }
+    n
+}
+
+priv fn generate(total: u64, active: u64, cfg: Settings) -> World {
+    let w = World.new()
+    w.cfg = cfg
+    for i in 0u64..total {
+        let p = Pos { dim: 0, x: i.to_i32(), y: 260, z: 1 }
+        let m = w.machines.add(p)
+        if i < active { m.pump.energy = cfg.battery }
+        m.reason = m.pump.gate(cfg, -64, false)
+        w.machines.finish(m)
+    }
+    move w
+}
+
+priv fn bench_case(total: u64, active: u64, trial: u64) -> bool needs { std.sys.Stdio } {
+    let client = marrow.sim_new()
+    defer marrow.sim_close(move client)
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    host_init(host)
+    defer host_close(host)
+    let cfg = Settings.defaults()
+    cfg.move_fe = 1i64
+    let local = generate(total, active, cfg)
+    let hosted = generate(total, active, cfg)
+    let all = Vec.new<Pump>()
+    for id in 1u64..total + 1u64 {
+        let .Some(m) = local.machines.nodes.lookup(id) else { return false }
+        all.push(m.pump)
+    }
+    let start = 0u64
+    let normal_ns = 0u64
+    let local_ns = 0u64
+    let service_ns = 0u64
+    let clock_ns = 0u64
+    let n = 0u64
+    let h = 0u64
+    // Do a separate one-time handshake so startup cost stays out of the timed loop.
+    provide { marrow.SimHost(client) } {
+        local.start_dispatch()
+        marrow.sim_advance_frame(host)
+        provide { Provider(host) } { hosted.start_dispatch() }
+        if !hosted.machines.remote.enabled || local.machines.remote.enabled { return false }
+        for k in 0u64..3u64 {
+            let mode = (trial + k) % 3u64
+            if mode == 0u64 { normal_ns = normal(mut all, cfg) }
+            if mode == 1u64 {
+                for _ in 0u64..TICKS {
+                    start = std.perf.now_ns()
+                    n += advance_synthetic(mut local, cfg)
+                    local_ns += std.perf.now_ns() - start
+                }
+            }
+            if mode == 2u64 {
+                provide { Provider(host) } {
+                    for i in 0u64..TICKS {
+                        if i > 0u64 { marrow.sim_advance_frame(host) }
+                        start = std.perf.now_ns()
+                        provide { marrow.SimHost(host) } { marrow_sim_host.on_server_tick() }
+                        clock_ns += std.perf.now_ns() - start
+                        start = std.perf.now_ns()
+                        h += advance_synthetic(mut hosted, cfg)
+                        service_ns += std.perf.now_ns() - start
+                    }
+                }
+            }
+        }
+    }
+    if n != active * TICKS / cfg.interval || n != h || !hosted.machines.remote.enabled { return false }
+    for i in 0u64..total {
+        let .Some(first) = local.machines.nodes.lookup(i + 1u64) else { return false }
+        let .Some(second) = hosted.machines.nodes.lookup(i + 1u64) else { return false }
+        if first.pump != all[i] || first.pump != second.pump { return false }
+    }
+    if trial > 0u64 {
+        let row = "${total} ${active} ${TICKS} ${n} ${normal_ns} ${local_ns} ${service_ns} ${clock_ns}\n"
+        let ok = try {
+            std.sys.Stdio.write_out(row)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        for i in 0u64..8u64 {
+            if !bench_case(4096u64, 0u64, i) || !bench_case(4096u64, 32u64, i) ||
+                !bench_case(4096u64, 192u64, i) || !bench_case(192u64, 192u64, i) {
+                std.sys.Stdio.eprintln("Mismatch in simulated host benchmark.")
+                return 1u8
+            }
+        }
+        0u8
+    }
+}

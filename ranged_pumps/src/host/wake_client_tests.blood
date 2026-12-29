@@ -1,0 +1,86 @@
+namespace ranged_pumps
+
+test "wake wire checks protocol and feature bits before routing work" {
+    let pong: [u8; 24] = [0u8; 24]
+    pong[0u64] = 1u8
+    pong[10u64] = 1u8
+    assert !wake_compatible(pong)
+    pong[10u64] = 15u8
+    assert wake_compatible(pong)
+    pong[2u64] = 5u8
+    assert !wake_compatible(pong)
+    assert !wake_compatible(pong[0u64..23u64])
+}
+
+test "wake wire encodes absolute deadlines and signed chunks without aliasing node ids" {
+    let a = WakeUpdate {
+        node: 0xFEDC_BA98_7654_3210u64, dim: -1i32, cx: -17i32, cz: 41i32,
+        due: 0x1122_3344_5566_7788u64, cancel: false
+    }
+    let b = WakeUpdate { node: 2u64, dim: 2i32, cx: 3i32, cz: -1i32, due: 0u64, cancel: true }
+    let raw: [u8; 68] = [0xFFu8; 68]
+    assert wake_encode([a, b], mut raw) == 68u64
+    assert wire.get_u32_le(raw, 0u64) == 0x0002_0001u32
+    assert wire.get_u64_le(raw, 4u64) == a.node
+    assert wire.get_i32_le(raw, 12u64) == -1i32
+    assert wire.get_i32_le(raw, 16u64) == -17i32
+    assert wire.get_i32_le(raw, 20u64) == 41i32
+    assert wire.get_u64_le(raw, 24u64) == a.due
+    assert wire.get_u32_le(raw, 32u64) == 1u32
+    assert wire.get_u64_le(raw, 36u64) == b.node
+    assert wire.get_u32_le(raw, 64u64) == 3u32
+}
+
+test "wake wire enforces fixed bounds before writing or crossing the service bus" {
+    let a = WakeUpdate { node: 7u64, dim: -1i32, cx: 0i32, cz: -1i32, due: 5u64, cancel: false }
+    let one_short: [u8; 35] = [9u8; 35]
+    assert wake_encode([a], mut one_short) == 0u64
+    assert one_short[0u64] == 9u8
+    let full: [u8; 4100] = [0u8; 4100]
+    let updates: [WakeUpdate; 129] = [a; 129]
+    assert wake_encode(updates, mut full) == 0u64
+    assert wake_encode(updates[0u64..128u64], mut full) == 4100u64
+    assert wire.get_u32_le(full, 4096u64) == 1u32
+}
+
+test "wake wire rejects truncated and inconsistent drains before exposing partial work" {
+    let raw: [u8; 65] = [0u8; 65]
+    let dest: [u64; 2] = [99u64; 2]
+    raw[0u64] = 1u8
+    raw[4u64] = 2u8
+    wire.put_u64_le(mut raw, 8u64, 345u64)
+    wire.put_u64_le(mut raw, 16u64, 123u64)
+    wire.put_u64_le(mut raw, 40u64, 456u64)
+    raw[35u64] = 7u8
+    raw[59u64] = 4u8
+    assert wake_decode(raw[0u64..64u64], mut dest).is_none()
+    raw[59u64] = 5u8
+    for n in 0u64..64u64 {
+        assert wake_decode(raw[0u64..n], mut dest).is_none()
+    }
+    assert wake_decode(raw, mut dest).is_none()
+    let tiny: [u64; 1] = [99u64; 1]
+    assert wake_decode(raw[0u64..64u64], mut tiny).is_none()
+    raw[0u64] = 2u8
+    assert wake_decode(raw[0u64..64u64], mut dest).is_none()
+    raw[0u64] = 1u8
+    raw[2u64] = 4u8
+    assert wake_decode(raw[0u64..64u64], mut dest).is_none()
+    raw[2u64] = 0u8
+    raw[63u64] = 1u8
+    assert wake_decode(raw[0u64..64u64], mut dest).is_none()
+    assert dest[0u64] == 99u64 && dest[1u64] == 99u64 && tiny[0u64] == 99u64
+    raw[63u64] = 0u8
+    let reply = wake_decode(raw[0u64..64u64], mut dest)
+    assert reply is .Some(r) && r.count == 2u64 && r.tick == 345u64
+    assert dest[0u64] == 123u64 && dest[1u64] == 456u64
+}
+
+test "wake wire accepts a bounded empty drain" {
+    let raw: [u8; 16] = [0u8; 16]
+    raw[0u64] = 1u8
+    let ids: [u64; 1] = [99u64; 1]
+    let got = wake_decode(raw, mut ids)
+    assert got is .Some(r) && r.count == 0u64
+    assert ids[0u64] == 99u64
+}

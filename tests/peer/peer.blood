@@ -1,0 +1,169 @@
+namespace pump_peer
+
+// Test-only peer. Its only connection to the pump is the public PortBus.
+// World setup and the restart boundary are controlled by host/ports-test.sh.
+priv const FE: u64 = marrow.PORT_DOMAIN_ENERGY
+priv const LIQ: u64 = marrow.PORT_DOMAIN_FLUID
+priv const ENERGY: u64 = marrow.PORT_ENERGY_RESOURCE_HASH
+priv const VOL: i64 = marrow.PORT_FLUID_UNITS_PER_BUCKET
+
+@derive(Copy)
+priv struct Test {
+    priv phase: u32
+    priv ticks: u64
+    priv watch: u32
+    priv spiral: u32
+    priv last: i64
+    priv held: u64
+}
+
+priv fn new_test() -> Test { Test { phase: 0u32, ticks: 0u64, watch: 0u32, spiral: 0u32, last: 0i64, held: 0u64 } }
+
+priv fn at(x: i32, y: i32, z: i32, name: str) -> bool needs { marrow.WorldRead } {
+    let .Some(state) = marrow.WorldRead.block_state_id(name) else { return false }
+    marrow.WorldRead.get_block(0i32, x, y, z) == state
+}
+
+priv fn view_port(domain: u64) -> marrow.PortView needs { marrow.WorldRead } {
+    marrow.WorldRead.port_query_neighbor(0i32, 7i32, 101i32, 8i32, prim.FACE_EAST, domain)
+}
+
+priv fn query(domain: u64) -> marrow.PortSlotView needs { marrow.WorldRead } {
+    let page = [marrow.port_slot_view_empty()]
+    if marrow.WorldRead.port_slots_query(0i32, 8i32, 101i32, 8i32, prim.FACE_WEST, domain, 0u32, mut page) != 1u32 {
+        return marrow.port_slot_view_empty()
+    }
+    page[0u64]
+}
+
+priv fn power(n: i64, simulate: bool) -> i64 needs { marrow.WorldWrite } {
+    marrow.WorldWrite.port_insert(0i32, 8i32, 101i32, 8i32, prim.FACE_WEST, FE, ENERGY, 0u32, n, simulate)
+}
+
+priv fn discharge(n: i64, simulate: bool) -> i64 needs { marrow.WorldWrite } {
+    marrow.WorldWrite.port_extract(0, 8, 101, 8, prim.FACE_DOWN, FE, ENERGY, 0u32, n, simulate)
+}
+
+priv fn drain(key: u64, n: i64, simulate: bool) -> i64 needs { marrow.WorldWrite } {
+    marrow.WorldWrite.port_extract(0i32, 8i32, 101i32, 8i32, prim.FACE_NORTH, LIQ, key, 0u32, n, simulate)
+}
+
+priv fn fail_test(mut t: Test, msg: str) needs { marrow.Core } {
+    marrow.Core.log(.Error, "PUMP_PEER_FAIL phase=${t.phase} ${msg}")
+    t.phase = 99u32
+}
+
+priv fn run(mut t: Test) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if t.phase >= 5u32 || !marrow.WorldRead.is_loaded(0i32, 0i32, 0i32) { return }
+    let starting = at(7, 101, 8, "minecraft:gold_block")
+    let restarting = at(7, 101, 8, "minecraft:diamond_block")
+    if !starting && !restarting { return }
+    let energy = view_port(FE)
+    let liquid = view_port(LIQ)
+    if !energy.present || !liquid.present { return }
+    let water = prim.id_hash_full("minecraft:water")
+    let lava = prim.id_hash_full("minecraft:lava")
+    let e = query(FE)
+    let q = query(LIQ)
+    if restarting && t.phase == 0u32 {
+        if q.amount != 61000i64 || q.resource_hash != water || e.amount != 41i64 {
+            fail_test(mut t, "restart FE=${e.amount} droplets=${q.amount}")
+            return
+        }
+        if drain(water, 100000i64, false) != 61000i64 || drain(water, 1i64, false) != 0i64 {
+            fail_test(mut t, "restart drain")
+            return
+        }
+        if power(59i64, false) != 59i64 {
+            fail_test(mut t, "restart charge")
+            return
+        }
+        t.ticks = 0u64
+        t.phase = 4u32
+        marrow.Core.log(.Info, "PUMP_RESTORED_61000_FE41")
+        return
+    }
+    if t.phase == 0u32 {
+        if !recipe_matches() {
+            fail_test(mut t, "live crafting result or bucket remainders")
+            return
+        }
+        marrow.Core.log(.Info, "PUMP_RECIPE_OK")
+        if e.capacity != 32000i64 || e.amount != 0i64 || q.capacity != 32i64 * VOL || q.amount != 0i64 ||
+            e.resource_hash != ENERGY || energy.access != marrow.PORT_ACCESS_BOTH || liquid.access != marrow.PORT_ACCESS_EXTRACT {
+            fail_test(mut t, "ports FE=${e.amount}/${e.capacity} fluid=${q.amount}/${q.capacity}")
+            return
+        }
+        if power(33000i64, true) != 32000i64 || query(FE).amount != 0i64 || power(99i64, false) != 99i64 {
+            fail_test(mut t, "FE simulation or insertion")
+            return
+        }
+        if discharge(13i64, true) != 13i64 || query(FE).amount != 99i64 || discharge(13i64, false) != 13i64 ||
+            query(FE).amount != 86i64 || power(13i64, false) != 13i64 ||
+            marrow.WorldWrite.port_insert(0, 8, 101, 8, prim.FACE_SOUTH, LIQ, water, 0u32, VOL, false) != 0i64 {
+            fail_test(mut t, "energy extraction or illegal fluid input")
+            return
+        }
+        marrow.Core.log(.Info, "PUMP_PORTS_READY")
+        t.phase = 1u32
+    } else if t.phase == 1u32 {
+        t.ticks += 1u64
+        if t.ticks < 12u64 { return }
+        if e.amount != 99i64 || q.amount != 0i64 || !at(8, 100, 8, "minecraft:water") {
+            fail_test(mut t, "partial FE charged or world changed")
+            return
+        }
+        if power(242i64, false) != 242i64 {
+            fail_test(mut t, "charge")
+            return
+        }
+        t.phase = 2u32
+        marrow.Core.log(.Info, "PUMP_LOW_FE_HELD")
+    } else if t.phase == 2u32 && q.amount > 0i64 {
+        if q.amount != VOL || e.amount != 241i64 || q.resource_hash != water ||
+            drain(lava, VOL, false) != 0i64 || drain(water, VOL * 2i64, true) != VOL ||
+            query(LIQ).amount != VOL || drain(water, 1i64, false) != 1i64 ||
+            drain(water, VOL, false) != VOL - 1i64 || query(LIQ).amount != 0i64 {
+            fail_test(mut t, "exact external drain FE=${e.amount} fluid=${q.amount}")
+            return
+        }
+        if !marrow.WorldWrite.port_register(0, 9, 101, 8, prim.FACE_WEST, LIQ, marrow.PORT_ACCESS_INSERT, 101000i64) {
+            fail_test(mut t, "cannot register test tank")
+            return
+        }
+        t.phase = 3u32
+        marrow.Core.log(.Info, "PUMP_PULL_81000")
+    } else if t.phase == 3u32 && e.amount == 41i64 {
+        let tank = marrow.WorldRead.port_query_neighbor(0, 8, 101, 8, prim.FACE_EAST, LIQ)
+        if tank.amount < 101000i64 { return }
+        if q.amount != 61000i64 || tank.resource_hash != water || q.resource_hash != water ||
+            q.amount + tank.amount != 2i64 * VOL || !at(8, 97, 8, "minecraft:water") {
+            fail_test(mut t, "output tank=${tank.amount} pump=${q.amount}")
+            return
+        }
+        t.phase = 5u32
+        marrow.Core.log(.Info, "PUMP_PUSH_101000_REMAINDER_61000")
+    } else if t.phase == 4u32 {
+        t.ticks += 1u64
+        if t.ticks > 9u64 {
+            fail_test(mut t, "restored pump did not resume at fourth source")
+            return
+        }
+        if e.amount == 0i64 && q.amount == VOL && at(8, 97, 8, "minecraft:stone") {
+            t.phase = 5u32
+            marrow.Core.log(.Info, "PUMP_RESTART_CURSOR_OK")
+        }
+    }
+}
+
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ts) = marrow.WorldRead.server_tick_state() else { return }
+    if !ts.runs_normally { return }
+    let .Some(lease) = marrow.state_claim_server<Test>(new_test) else { return }
+    defer marrow.state_release<Test>(move lease)
+    observe_remote(mut lease.value)
+    observe_spiral(mut lease.value)
+    run(mut lease.value)
+}
+
+pub fn on_shutdown() needs { marrow.Core } { marrow.state_drop_server<Test>() }

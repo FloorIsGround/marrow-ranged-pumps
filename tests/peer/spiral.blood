@@ -1,0 +1,46 @@
+namespace pump_peer
+
+// One FE per move with zero extra drain cost lets the peer count dry cells,
+// detect work while the target is absent, and check the final ring exactly.
+priv fn observe_spiral(mut t: Test) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if t.spiral >= 4u32 || !marrow.WorldRead.is_loaded(0, 256, 256) { return }
+    let page = [marrow.port_slot_view_empty()]
+    if marrow.WorldRead.port_slots_query(0, 4096, -63, 4096, prim.FACE_EAST, FE, 0u32, mut page) != 1u32 { return }
+    let fe = page[0u64].amount
+    if t.spiral == 0u32 {
+        if !at(4096, -62, 4096, "minecraft:redstone_block") { return }
+        if fe != 0i64 || marrow.WorldWrite.port_insert(0, 4096, -63, 4096, prim.FACE_EAST, FE, ENERGY, 0u32, 10000i64, false) != 10000i64 {
+            fail_test(mut t, "spiral charge")
+            return
+        }
+        t.spiral = 1u32
+        marrow.Core.log(.Info, "PUMP_SPIRAL_CHARGED")
+        return
+    }
+    let moves = 10000i64 - fe
+    let north = marrow.WorldRead.is_loaded(0, 253, 253)
+    if moves != t.last {
+        t.last = moves
+        t.held = 0u64
+    } else {
+        t.held += 1u64
+    }
+    if t.held == 10u64 || moves % 1000i64 == 0i64 && t.held == 0u64 {
+        marrow.Core.log(.Info, "PUMP_MOVES=${moves} edge=${north}")
+    }
+    if t.spiral == 1u32 && moves == 4225i64 && !north && t.held > 20u64 {
+        t.spiral = 2u32
+        marrow.Core.log(.Info, "PUMP_COUNT_4225")
+    } else if t.spiral == 2u32 && moves == 4226i64 && north {
+        t.spiral = 3u32
+        marrow.Core.log(.Info, "PUMP_COUNT_4226")
+    } else if t.spiral == 3u32 && moves == 4761i64 && t.held > 50u64 {
+        if marrow.WorldRead.port_slots_query(0, 4096, -63, 4096, prim.FACE_EAST, LIQ, 0u32, mut page) != 1u32 ||
+            page[0u64].amount != 6i64 * VOL {
+            fail_test(mut t, "spiral volume")
+            return
+        }
+        t.spiral = 4u32
+        marrow.Core.log(.Info, "PUMP_COUNT_4761")
+    }
+}

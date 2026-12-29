@@ -1,0 +1,9 @@
+{
+  "parent": "minecraft:block/cube_bottom_top",
+  "textures": {
+    "top": "rangedpumps:block/pump_top",
+    "bottom": "rangedpumps:block/pump_bottom",
+    "side": "rangedpumps:block/pump_side",
+    "particle": "rangedpumps:block/pump_side"
+  }
+}
