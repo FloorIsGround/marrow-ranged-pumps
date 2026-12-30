@@ -5,7 +5,7 @@ An unofficial port of Refined Mods’ [Ranged Pumps 1.3.0](https://www.curseforg
 <!-- release-gallery -->
 ![The pump replaced the lava source with stone and moved one bucket to the adjacent cauldron.](docs/media/transfer.png)
 
-[Download 0.1.3](https://github.com/FloorIsGround/marrow-ranged-pumps/releases/tag/v0.1.3) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.4](https://github.com/FloorIsGround/marrow-ranged-pumps/releases/tag/v0.1.4) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
