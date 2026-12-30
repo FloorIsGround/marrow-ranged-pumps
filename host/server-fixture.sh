@@ -7,7 +7,7 @@ server_fixture() {
     args=(run --marrow-runtime "${MARROW_RUNTIME:-0.3.25}" --hosts "$hosts" --schedule queue --max-concurrency 1
           --kind server --mod "$source_dir" --level-type default --level-seed 12345
           --timeout 480 --cmd-delay 1 --post-cmd-wait 4 --out-dir "${RESULTS:-$PWD/build/$name}"
-          --expect-log 'Ranged Pumps 0.1.2 initialized'
+          --expect-log 'Ranged Pumps 0.1.3 initialized'
           --expect-log "$mode_log" --forbid-log "$other_log")
     if [[ $mode == fault ]]; then
         args+=(--expect-log RANGED_PUMPS_SIM_DISPATCH --expect-log RANGED_PUMPS_SIM_FAILOVER

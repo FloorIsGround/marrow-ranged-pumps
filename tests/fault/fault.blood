@@ -18,7 +18,7 @@ priv fn reply(size: u64) -> Vec<u8> {
 }
 
 pub fn on_service_call(_slot: u32, _caps: u64, service: u64, op: u16, req: [u8]) -> Vec<u8> needs { marrow.Core } {
-    if service != marrow.service_hash("blood_marrow.sim_sched_host.v1") { return [] }
+    if service != marrow.service_hash("pulse.sim.v1") { return [] }
     let .Some(lease) = marrow.state_claim_server<Scenario>(scenario) else { return [] }
     defer marrow.state_release<Scenario>(move lease)
     if lease.value.responses >= 2u32 {

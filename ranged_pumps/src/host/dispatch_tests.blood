@@ -2,7 +2,7 @@ namespace ranged_pumps
 
 // SimHost fixtures below exercise the consumer with deliberately malformed
 // responses. They do not implement a scheduler or stand in for live tests.
-priv fn token() -> u64 { marrow.service_hash("blood_marrow.sim_sched_host.v1") }
+priv fn token() -> u64 { marrow.service_hash("pulse.sim.v1") }
 
 priv fn handshake(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, tick: u64, applied: u32) {
     let hello: [u8; 24] = [0u8; 24]

@@ -3,7 +3,16 @@ namespace ranged_pumps
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 FloorIsGround
 // Client for the optional server-side wake service. This file owns no queue or save state.
-priv const WAKE_TOKEN: str = "blood_marrow.sim_sched_host.v1"
+priv const WAKE_TOKEN: str = "pulse.sim.v1"
+priv const LEGACY_WAKE_TOKEN: str = "blood_marrow.sim_sched_host.v1"
+
+priv fn resolve_wake_service() -> Option<u64> needs { marrow.Core } {
+    let pulse = marrow.service_hash(WAKE_TOKEN)
+    if marrow.Core.service_exists(pulse) { return .Some(pulse) }
+    let legacy = marrow.service_hash(LEGACY_WAKE_TOKEN)
+    if marrow.Core.service_exists(legacy) { return .Some(legacy) }
+    .None
+}
 
 @derive(Copy)
 pub struct WakeUpdate {
@@ -32,8 +41,7 @@ priv fn wake_compatible(reply: [u8]) -> bool {
 
 /// Reset our slot once per world on a running server tick. Absence or protocol mismatch selects local timing.
 pub fn wake_connect() -> Option<u64> needs { marrow.Core } {
-    let svc = marrow.service_hash(WAKE_TOKEN)
-    if !marrow.Core.service_exists(svc) { return .None }
+    let .Some(svc) = resolve_wake_service() else { return .None }
     let req: [u8; 4] = [1u8, 0u8, 0u8, 0u8]
     let ack: [u8; 4] = [0u8; 4]
     if marrow.Core.service_call(svc, 5u16, req, mut ack) != 4i64 || !wake_ok(ack) { return .None }
@@ -67,7 +75,8 @@ pub fn wake_submit(changes: [WakeUpdate]) -> bool needs { marrow.Core } {
     let n = wake_encode(changes, mut req)
     if n == 0u64 { return false }
     let ack: [u8; 8] = [0u8; 8]
-    let rc = marrow.Core.service_call(marrow.service_hash(WAKE_TOKEN), 2u16, req[0u64..n], mut ack)
+    let .Some(svc) = resolve_wake_service() else { return false }
+    let rc = marrow.Core.service_call(svc, 2u16, req[0u64..n], mut ack)
     rc == 8i64 && wake_ok(ack) && wire.get_u32_le(ack, 4u64).to_u64() == changes.len()
 }
 
@@ -96,7 +105,8 @@ pub fn wake_drain(mut ids: [u64]) -> Option<WakeReply> needs { marrow.Core } {
     wire.put_u32_le(mut req, 4u64, ids.len().to_u32())
     wire.put_u32_le(mut req, 8u64, ids.len().to_u32())
     let resp: [u8; 3088] = [0u8; 3088]
-    let rc = marrow.Core.service_call(marrow.service_hash(WAKE_TOKEN), 4u16, req, mut resp)
+    let .Some(svc) = resolve_wake_service() else { return .None }
+    let rc = marrow.Core.service_call(svc, 4u16, req, mut resp)
     if rc < 16i64 || rc > 3088i64 { return .None }
     wake_decode(resp[0u64..rc.to_u64()], mut ids)
 }

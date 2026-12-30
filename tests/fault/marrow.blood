@@ -12,5 +12,5 @@ Mod {
     caps: []
     deps: []
     has_services: true
-    provides: ["blood_marrow.sim_sched_host.v1"]
+    provides: ["pulse.sim.v1"]
 }

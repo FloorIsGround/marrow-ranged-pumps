@@ -81,11 +81,11 @@ Build a compiled clot on the target platform, or add the source directory to a M
 
 ## Optional simulated ticks
 
-The standalone build uses its own deadline calendar. It needs no simulator, kit, governor, service download or network connection. The optional integration is for local packs pending distribution by the library maintainer.
+The standalone build uses its own deadline calendar. It needs no simulator, kit, governor, service download or network connection.
 
-### Single-package setup
+### Single-package setup ([Pulse](https://github.com/FloorIsGround/marrow-pulse))
 
-If you have the self-contained server package `marrow-sim-host` 0.2.0, add it to the server or single-player pack and rebuild. The mod detects the service automatically on the first running tick. No client add-on, separate scheduler library, kit or governor is needed. Use only one copy of the host. To switch back, leave the host out of the next build.
+Install the optional server-only **[Pulse](https://github.com/FloorIsGround/marrow-pulse)** package (`pulse` `0.1.0+`) alongside Ranged Pumps in your server or single-player pack and rebuild. The mod probes `pulse.sim.v1` automatically on the first running tick (with backwards-compatible fallback to `blood_marrow.sim_sched_host.v1`). No client add-on, separate scheduler library, kit or governor is needed. Use only one copy of the host. To switch back, leave Pulse out of the next build.
 
 The service schedules work in loaded chunks. It never loads chunks or grants extra work for time away. The cost of service calls depends on the workload.
 

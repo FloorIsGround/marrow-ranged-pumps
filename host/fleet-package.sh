@@ -20,8 +20,14 @@ stage_package() {
             mode_log=RANGED_PUMPS_MODE_SIM_HOST
             other_log=RANGED_PUMPS_MODE_STANDALONE
         elif [[ -n ${SIM_MODS:-} ]]; then
-            cp -R "$SIM_MODS/marrow_sim_host" "$source_dir/"
-            if [[ -d $SIM_MODS/marrow_sim_sched ]]; then cp -R "$SIM_MODS/marrow_sim_sched" "$source_dir/"; fi
+            if [[ -f $SIM_MODS/marrow.blood ]]; then
+                cp -R "$SIM_MODS" "$source_dir/pulse"
+            elif [[ -d $SIM_MODS/pulse ]]; then
+                cp -R "$SIM_MODS/pulse" "$source_dir/"
+            else
+                cp -R "$SIM_MODS/marrow_sim_host" "$source_dir/"
+                if [[ -d $SIM_MODS/marrow_sim_sched ]]; then cp -R "$SIM_MODS/marrow_sim_sched" "$source_dir/"; fi
+            fi
             mode_log=RANGED_PUMPS_MODE_SIM_HOST
             other_log=RANGED_PUMPS_MODE_STANDALONE
         fi
