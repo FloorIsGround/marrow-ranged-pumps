@@ -1,67 +1,19 @@
 namespace ranged_pumps
 
-priv const PAGE: u64 = 128u64
-priv const UPDATE_LIMIT: u64 = 4096u64
-
+/// Active loaded pumps always run on the local in-memory `Schedule` (zero
+/// per-tick `service_bus` IPC). Optional Pulse (`pulse.sim.v1`) is probed once
+/// on the first running server tick for startup mode detection.
 pub fn World.start_dispatch(mut w: World) needs { marrow.Core } {
     if w.started { return }
     w.started = true
-    if wake_connect() is .Some(tick) {
-        w.machines.use_provider(tick)
+    if wake_connect() is .Some(_) {
         marrow.Core.log(.Info, "RANGED_PUMPS_MODE_SIM_HOST")
     } else {
         marrow.Core.log(.Info, "RANGED_PUMPS_MODE_STANDALONE")
     }
 }
 
-priv fn submit(mut d: Deadlines, mut batch: Vec<WakeUpdate>) -> bool needs { marrow.Core } {
-    if d.updates.is_empty() { return true }
-    // Keep mass restores bounded. The calendar can absorb the entire backlog
-    // locally instead of issuing an unbounded number of calls in one hook.
-    if d.updates.len() > UPDATE_LIMIT { return false }
-    batch.clear()
-    for (id, a) in d.updates.entries() {
-        let cancel = a.due == 0u64
-        let due = if cancel { 0u64 } else { d.provider_tick(a.due) ?? return false }
-        batch.push(WakeUpdate { node: id, dim: a.key.dim, cx: a.key.cx, cz: a.key.cz, due, cancel })
-        if batch.len() == PAGE {
-            if !wake_submit(batch.view_of()) { return false }
-            batch.clear()
-        }
-    }
-    if !batch.is_empty() && !wake_submit(batch.view_of()) { return false }
-    d.updates.clear()
-    true
-}
-
-priv fn collect(mut s: Schedule, n: u64) -> bool needs { marrow.Core } {
-    if n == 0u64 { return true }
-    let ids: [u64; 256] = [0u64; 256]
-    if n > ids.len() { return false }
-    let tick = s.remote.provider_tick(s.now) ?? return false
-    let offset = 0u64
-    while offset < n {
-        let size = std.num.min(PAGE, n - offset)
-        let end = offset + size
-        let .Some(reply) = wake_drain(mut ids[offset..end]) else { return false }
-        if reply.tick != tick || reply.count != size { return false }
-        offset = end
-    }
-    // A broken second page cannot partially commit a valid first page.
-    s.accept(tick, ids[0u64..n], n)
-}
-
 pub fn World.dispatch(mut w: World) -> u64 needs { marrow.Core } {
     w.start_dispatch()
-    let n = w.machines.begin(true, WORK_PER_TICK)
-    if !w.machines.remote.enabled { return n }
-    if !submit(mut w.machines.remote, mut w.batch) || !collect(mut w.machines, n) {
-        marrow.Core.log(.Warn, "RANGED_PUMPS_SIM_FAILOVER")
-        return w.machines.fallback(WORK_PER_TICK)
-    }
-    if n > 0u64 && !w.confirmed {
-        w.confirmed = true
-        marrow.Core.log(.Info, "RANGED_PUMPS_SIM_DISPATCH count=${n}")
-    }
-    n
+    w.machines.begin(true, WORK_PER_TICK)
 }

@@ -54,8 +54,7 @@ test "adding and removing the optional service preserves balances, position and 
     defer marrow.sim_close(move second)
     fixture(second, a, -64)
     event_at(second, a)
-    handshake(second, 500u64, 1u32)
-    scripted_drain(second, 500u64, 1u64, 1u64)
+    handshake(second, 500u64)
     provide { marrow.SimHost(second) } {
         prepare_world(1u64)
         assert marrow.Save.save_blob(save_key(), bytes.view_of())
@@ -69,21 +68,18 @@ test "adding and removing the optional service preserves balances, position and 
         assert machine(a).paused && machine(a).scan_at == 4u64
         marrow.sim_set_chunk_loaded(second, 0, 0, 0, true)
         on_chunk_load()
-        scripted_drain(second, 538u64, 1u64, 1u64)
         run_ticks(3u64)
         assert machine(a).pump.amount == 80999i64 && machine(a).pump.energy == 143i64
         assert marrow.WorldRead.get_block(0, 8, -62, 8) == 3u32
-        scripted_drain(second, 541u64, 1u64, 1u64)
         run_ticks(1u64)
         assert machine(a).pump.amount == 161999i64 && machine(a).pump.energy == 43i64
         assert marrow.WorldRead.get_block(0, 8, -62, 8) == 1u32
-        scripted_drain(second, 542u64, 1u64, 1u64)
         run_ticks(1u64)
         let .Some(lease) = claim() else {
             assert false
             return
         }
-        assert lease.value.confirmed && lease.value.machines.remote.enabled
+        assert lease.value.started && !lease.value.machines.remote.enabled && calls(second) == 2u64
         marrow.state_release<World>(move lease)
         bytes = saved_world()
     }
@@ -112,7 +108,7 @@ test "adding and removing the optional service preserves balances, position and 
 test "a restore above the pending update cap stays bounded and loses no appointments" {
     let s = marrow.sim_new()
     defer marrow.sim_close(move s)
-    handshake(s, 100u64, 0u32)
+    handshake(s, 100u64)
     let w = World.new()
     for i in 0u64..4097u64 {
         let _ = w.machines.add(Pos { dim: 1, x: i.to_i32(), y: 72, z: -3 })

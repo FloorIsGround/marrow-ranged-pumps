@@ -103,7 +103,7 @@ marrow fuse "$stage" --sdk "$MARROW_SDK" --db build/host-db --mc 26.4.1 --compil
 
 Run `host/provider-test.sh` to check this optional combination against a normal-tick reference. Add `--benchmark` for a timing comparison. The [verification guide](docs/VERIFICATION.md#repeatable-checks) explains how the checks differ for multi-module builds.
 
-On the first running server tick, the log reports `RANGED_PUMPS_MODE_STANDALONE` or `RANGED_PUMPS_MODE_SIM_HOST`. With the host loaded, the first validated batch also logs `RANGED_PUMPS_SIM_DISPATCH`. On a missing, early, repeated or invalid wake, `RANGED_PUMPS_SIM_FAILOVER` signals that the local calendar has taken over for the rest of that session. Pump contents, world edits and save data always belong to the pump. It is safe to add or remove the provider between server runs.
+On the first running server tick, the log reports `RANGED_PUMPS_MODE_STANDALONE` or `RANGED_PUMPS_MODE_SIM_HOST`. Loaded pumps always execute on the local in-memory calendar with zero per-tick `service_bus` IPC. Pump contents, world edits and save data always belong to the pump. It is safe to add or remove Pulse between server runs.
 
 ## Integration and testing
 
