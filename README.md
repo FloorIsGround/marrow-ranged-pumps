@@ -2,6 +2,22 @@
 
 An unofficial port of Refined Mods’ [Ranged Pumps 1.3.0](https://www.curseforge.com/minecraft/mc-mods/ranged-pumps/files/5508029). Built for Minecraft 26.4.1, Marrow 0.3.25 and Blood 0.0.26. The mod adds a single block and item, `rangedpumps:pump`. It needs no other mod to load.
 
+<!-- release-gallery -->
+![The pump replaced the lava source with stone and moved one bucket to the adjacent cauldron.](docs/media/transfer.png)
+
+[Download 0.1.0](https://github.com/FloorIsGround/marrow-ranged-pumps/releases/tag/v0.1.0) · Install on both client and server · [Release checks](release/README.md)
+
+<details>
+<summary>More gameplay screenshots</summary>
+
+![The redstone block pauses the pump above a lava source. The cauldron is empty.](docs/media/paused.png)
+
+The redstone block pauses the pump above a lava source. The cauldron is empty.
+
+</details>
+
+<!-- /release-gallery -->
+
 ## Using a pump
 
 Craft the pump with this shaped recipe or find it under Ranged Pumps in the creative inventory.
@@ -59,6 +75,14 @@ Build a compiled clot on the target platform, or add the source directory to a M
 
 The standalone build uses its own deadline calendar. It needs no simulator, kit, governor, service download or network connection. The optional integration is for local packs pending distribution by the library maintainer.
 
+### Single-package setup
+
+If you have the self-contained server package `marrow-sim-host` 0.2.0, add it to the server or single-player pack and rebuild. The mod detects the service automatically on the first running tick. No client add-on, separate scheduler library, kit or governor is needed. Use only one copy of the host. To switch back, leave the host out of the next build.
+
+The service schedules work in loaded chunks. It never loads chunks or grants extra work for time away. The cost of service calls depends on the workload.
+
+### Alternative setup for developers with split sources
+
 To opt in with compatible sources, add `marrow_sim_host` (0.1.0) and `marrow_sim_sched` (0.2.0) as unchanged siblings of `ranged_pumps` before fusing. The host supplies `blood_marrow.sim_sched_host.v1`. Export `SIM_MODS` with the parent directory holding both folders. Keep `MARROW_SDK` set as above.
 
 ```sh
@@ -71,7 +95,7 @@ marrow fuse "$stage" --sdk "$MARROW_SDK" --db build/host-db --mc 26.4.1 --compil
 
 Run `host/provider-test.sh` to check this optional combination against a normal-tick reference. Add `--benchmark` for a timing comparison. The [verification guide](docs/VERIFICATION.md#repeatable-checks) explains how the checks differ for multi-module builds.
 
-On the first running server tick, the log reports `RANGED_PUMPS_MODE_STANDALONE` or `RANGED_PUMPS_MODE_SIM_HOST`. With the host loaded, the first validated batch also logs `RANGED_PUMPS_SIM_DISPATCH`. On a missing, early, repeated or invalid wake, `RANGED_PUMPS_SIM_FAILOVER` signals that the local calendar has taken over for the rest of that session. Pump contents, world edits and save data always belong to the pump. It is safe to add or remove the optional pair between server runs.
+On the first running server tick, the log reports `RANGED_PUMPS_MODE_STANDALONE` or `RANGED_PUMPS_MODE_SIM_HOST`. With the host loaded, the first validated batch also logs `RANGED_PUMPS_SIM_DISPATCH`. On a missing, early, repeated or invalid wake, `RANGED_PUMPS_SIM_FAILOVER` signals that the local calendar has taken over for the rest of that session. Pump contents, world edits and save data always belong to the pump. It is safe to add or remove the provider between server runs.
 
 ## Integration and testing
 

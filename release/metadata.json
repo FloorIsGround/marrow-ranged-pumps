@@ -1,0 +1,45 @@
+{
+  "repository": "FloorIsGround/marrow-ranged-pumps",
+  "module": "ranged_pumps",
+  "name": "Ranged Pumps",
+  "id": "ranged-pumps",
+  "version": "0.1.0",
+  "side": "both",
+  "install": "Install on both client and server",
+  "sdk": "^0.3.25",
+  "caps": [
+    "WorldRead",
+    "WorldWrite",
+    "Machine",
+    "Save"
+  ],
+  "license": "MIT",
+  "definitions": {
+    "block": 1,
+    "item": 1,
+    "creative_tab": 1
+  },
+  "upstream": "https://www.curseforge.com/minecraft/mc-mods/ranged-pumps/files/5508029",
+  "proof": "https://github.com/refinedmods/rangedpumps/blob/58aaea64af18421613df873ea7f9e9252997fff9/LICENSE.md",
+  "upstream_license": "MIT",
+  "source_commit": "3271f8353a388d538cba161ee871a1a883ccc95f",
+  "shots": [
+    {
+      "id": "transfer",
+      "title": "The pump replaced the lava source with stone and moved one bucket to the adjacent cauldron.",
+      "before": "paused"
+    },
+    {
+      "id": "paused",
+      "title": "The redstone block pauses the pump above a lava source. The cauldron is empty."
+    }
+  ],
+  "client_checks": 80,
+  "reference": "Ranged Pumps 1.3.0",
+  "authors": "Refined Mods",
+  "summary": "Drain liquid sources below a pump and send the contents to a nearby tank or cauldron.",
+  "use": "Place the pump above a source, supply FE and remove any redstone signal. Right-click with an empty hand to check its contents and progress.",
+  "limit": "Keep the pump and target loaded. The optional tick service schedules scans but never loads chunks. The gallery disables the energy requirement to isolate redstone and fluid transfer.",
+  "credit": "The original MIT notice covers the three pump textures by Refined Mods.",
+  "check": "With energy use disabled, the client verified a lava source and an empty cauldron before unpausing, then stone and a filled lava cauldron."
+}
