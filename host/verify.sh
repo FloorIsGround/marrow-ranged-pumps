@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 marrow_version=$(marrow --version)
 blood_version=$(blood --version)
 printf '%s\n' "$marrow_version" "$blood_version"
-[[ $marrow_version == 'marrow 0.3.25' && $blood_version == 'blood 0.0.26 '* ]] || {
-    echo 'Use Marrow 0.3.25 and Blood 0.0.26 on PATH.' >&2
+[[ $marrow_version == 'marrow 0.3.2'[56] && $blood_version == 'blood 0.0.26 '* ]] || {
+    echo 'Use Marrow 0.3.25 or 0.3.26 and Blood 0.0.26 on PATH.' >&2
     exit 2
 }
 runtime=$(dirname "$(dirname "$(realpath "$(command -v marrow)")")")

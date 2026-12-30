@@ -42,6 +42,9 @@ if {p.relative_to(MOD).as_posix() for p in MOD.rglob("*.png")} != {
     raise ValueError("Unexpected images")
 for path in MOD.rglob("*.json"):
     json.loads(path.read_text())
+motion = json.loads((MOD / "data/minecraft/tags/block/blocks_motion_no_leaves.json").read_text())
+if motion != {"replace": False, "values": ["rangedpumps:pump"]}:
+    raise ValueError("Pump motion heightmap tag changed")
 recipe = json.loads((MOD / "data/rangedpumps/recipe/pump.json").read_text())
 if (
     recipe["type"] != "minecraft:crafting_shaped"

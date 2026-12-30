@@ -1,6 +1,6 @@
 # Ranged Pumps for Marrow
 
-An unofficial port of Refined Mods’ [Ranged Pumps 1.3.0](https://www.curseforge.com/minecraft/mc-mods/ranged-pumps/files/5508029). Built for Minecraft 26.4.1, Marrow 0.3.25 and Blood 0.0.26. The mod adds a single block and item, `rangedpumps:pump`. It needs no other mod to load.
+An unofficial port of Refined Mods’ [Ranged Pumps 1.3.0](https://www.curseforge.com/minecraft/mc-mods/ranged-pumps/files/5508029). Built for Minecraft 26.4.1, Marrow 0.3.26 and Blood 0.0.26. The mod adds a single block and item, `rangedpumps:pump`. It needs no other mod to load.
 
 <!-- release-gallery -->
 ![The pump replaced the lava source with stone and moved one bucket to the adjacent cauldron.](docs/media/transfer.png)
@@ -17,6 +17,10 @@ The redstone block pauses the pump above a lava source. The cauldron is empty.
 </details>
 
 <!-- /release-gallery -->
+
+## Heightmaps in 0.1.1
+
+The pump now counts toward motion heightmaps, including when redstone has paused it. The tag adds to Minecraft’s defaults. In an existing world, an old heightmap can persist until a block update causes the column to be recalculated.
 
 ## Using a pump
 
@@ -56,7 +60,7 @@ The [versioned guide](https://refinedmods.com/ranged-pumps/v1.3.0/index.html) de
 
 ## Building
 
-Put the 0.3.25 runtime and Blood 0.0.26 on `PATH` and set `BLOOD_CC` to the supported Clang driver. These Linux commands use the SDK next to that runtime. If your SDK lives elsewhere, set `MARROW_SDK` to the directory containing its `workspace.blood`. An older default SDK can lack the required tick and block hooks. Run commands from the repository root. Build [`ranged_pumps/`](ranged_pumps) for gameplay. The two mods under `tests/` are disposable fixtures. Keep both out of gameplay packs.
+Put the 0.3.26 runtime and Blood 0.0.26 on `PATH` and set `BLOOD_CC` to the supported Clang driver. These Linux commands use the SDK next to that runtime. If your SDK lives elsewhere, set `MARROW_SDK` to the directory containing its `workspace.blood`. An older default SDK can lack the required tick and block hooks. Run commands from the repository root. Build [`ranged_pumps/`](ranged_pumps) for gameplay. The two mods under `tests/` are disposable fixtures. Keep both out of gameplay packs.
 
 ```sh
 runtime=$(dirname "$(dirname "$(realpath "$(command -v marrow)")")")

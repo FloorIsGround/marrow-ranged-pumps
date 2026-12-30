@@ -58,7 +58,7 @@ priv fn load_world(mut w: World) needs { marrow.Core, marrow.Save, marrow.WorldR
 }
 
 pub fn on_init() needs { marrow.Core } {
-    marrow.Core.log(.Info, "Ranged Pumps 0.1.0 initialized")
+    marrow.Core.log(.Info, "Ranged Pumps 0.1.1 initialized")
 }
 
 pub fn on_world_load() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
