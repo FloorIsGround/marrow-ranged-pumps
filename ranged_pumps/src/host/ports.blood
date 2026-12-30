@@ -5,6 +5,10 @@ pub fn neighbor(at: Pos, face: u8) -> Pos {
     Pos { dim: at.dim, x: at.x + dir.dx(), y: at.y + dir.dy(), z: at.z + dir.dz() }
 }
 
+pub fn in_world(at: Pos, bounds: marrow.WorldInfo) -> bool {
+    at.y >= bounds.min_y && at.y < bounds.min_y + bounds.height
+}
+
 pub fn loaded(p: Pos) -> bool needs { marrow.WorldRead } {
     marrow.WorldRead.is_loaded(p.dim, p.x >> 4i32, p.z >> 4i32)
 }
@@ -62,7 +66,7 @@ pub fn respond(mut s: Schedule, cfg: Settings, ids: BlockIds, req: marrow.PortIo
     let at = Pos { dim: req.dim, x: req.x, y: req.y, z: req.z }
     let .Some(m) = s.find(at) else { return false }
     let fe = req.domain == marrow.PORT_DOMAIN_ENERGY
-    if !m.ports || m.paused || !loaded(at) || !is_pump(at, ids) || (fe && !cfg.uses_fe) ||
+    if !m.ports || m.paused || !loaded(at) || pump_at(at, ids) != .Some(true) || (fe && !cfg.uses_fe) ||
         (!fe && req.domain != marrow.PORT_DOMAIN_FLUID) { return false }
     if req.op == marrow.PORT_IO_OP_QUERY {
         let slot = marrow.PortSlotView {
@@ -90,9 +94,8 @@ pub fn respond(mut s: Schedule, cfg: Settings, ids: BlockIds, req: marrow.PortIo
 pub const UPDATE_FLAGS: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS
 
 priv fn fill_cauldron(mut p: Pump, to: Pos, ids: BlockIds, mut changed: Set<Pos>) -> bool
-    needs { marrow.WorldRead, marrow.WorldWrite } {
+    needs { marrow.WorldWrite } {
     if p.amount < BUCKET || ids.cauldron == 0u32 || changed.contains(to) { return false }
-    if marrow.WorldRead.get_block(to.dim, to.x, to.y, to.z) != ids.cauldron { return false }
     let state = if p.fluid == prim.id_hash_full("minecraft:water") {
         ids.filled_water
     } else if p.fluid == prim.id_hash_full("minecraft:lava") {
@@ -111,7 +114,7 @@ priv fn fill_cauldron(mut p: Pump, to: Pos, ids: BlockIds, mut changed: Set<Pos>
 
 /// Send only what the receiver actually accepts. Poll a blocked connected
 /// receiver at most once a second. An empty side needs a neighbor event.
-pub fn push(mut m: Machine, ids: BlockIds, now: u64, mut changed: Set<Pos>) -> bool
+pub fn push(mut m: Machine, ids: BlockIds, bounds: marrow.WorldInfo, now: u64, mut changed: Set<Pos>) -> bool
     needs { marrow.WorldRead, marrow.WorldWrite } {
     let a = m.pump.at
     let before = m.pump.amount
@@ -120,10 +123,15 @@ pub fn push(mut m: Machine, ids: BlockIds, now: u64, mut changed: Set<Pos>) -> b
         if m.pump.amount == 0i64 { break }
         let face = f.to_u8()
         let to = neighbor(a, face)
-        if !loaded(to) { continue }
+        if !in_world(to, bounds) || !loaded(to) { continue }
+        let .Some(state) = section_cell(to) else {
+            // A receiver or cauldron can reappear without a neighbor event.
+            connected = true
+            continue
+        }
         let v = marrow.WorldRead.port_query_neighbor(a.dim, a.x, a.y, a.z, face, marrow.PORT_DOMAIN_FLUID)
         if !v.present {
-            let _ = fill_cauldron(mut m.pump, to, ids, mut changed)
+            if state == ids.cauldron { let _ = fill_cauldron(mut m.pump, to, ids, mut changed) }
             continue
         }
         if (v.access & marrow.PORT_ACCESS_INSERT) == 0u8 { continue }

@@ -15,9 +15,14 @@ priv struct Test {
     priv spiral: u32
     priv last: i64
     priv held: u64
+    priv sections: u32
+    priv attempts: u32
+    priv split: bool
+    priv seen_frozen: bool
 }
 
-priv fn new_test() -> Test { Test { phase: 0u32, ticks: 0u64, watch: 0u32, spiral: 0u32, last: 0i64, held: 0u64 } }
+priv fn new_test() -> Test { Test { phase: 0u32, ticks: 0u64, watch: 0u32, spiral: 0u32, last: 0i64, held: 0u64,
+    sections: 0u32, attempts: 0u32, split: false, seen_frozen: false } }
 
 priv fn at(x: i32, y: i32, z: i32, name: str) -> bool needs { marrow.WorldRead } {
     let .Some(state) = marrow.WorldRead.block_state_id(name) else { return false }
@@ -158,9 +163,10 @@ priv fn run(mut t: Test) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
 
 pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let .Some(ts) = marrow.WorldRead.server_tick_state() else { return }
-    if !ts.runs_normally { return }
     let .Some(lease) = marrow.state_claim_server<Test>(new_test) else { return }
     defer marrow.state_release<Test>(move lease)
+    observe_sections(mut lease.value, ts.runs_normally)
+    if !ts.runs_normally { return }
     observe_remote(mut lease.value)
     observe_spiral(mut lease.value)
     run(mut lease.value)

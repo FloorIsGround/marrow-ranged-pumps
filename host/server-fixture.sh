@@ -4,10 +4,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/fleet-package.sh"
 server_fixture() {
     local name=$1 hosts=$2 mode=$3 config=${4:-} pattern
     stage_package "$mode"
-    args=(run --marrow-runtime 0.3.25 --hosts "$hosts" --schedule queue --max-concurrency 1
+    args=(run --marrow-runtime "${MARROW_RUNTIME:-0.3.25}" --hosts "$hosts" --schedule queue --max-concurrency 1
           --kind server --mod "$source_dir" --level-type default --level-seed 12345
           --timeout 480 --cmd-delay 1 --post-cmd-wait 4 --out-dir "${RESULTS:-$PWD/build/$name}"
-          --expect-log 'Ranged Pumps 0.1.1 initialized'
+          --expect-log 'Ranged Pumps 0.1.2 initialized'
           --expect-log "$mode_log" --forbid-log "$other_log")
     if [[ $mode == fault ]]; then
         args+=(--expect-log RANGED_PUMPS_SIM_DISPATCH --expect-log RANGED_PUMPS_SIM_FAILOVER

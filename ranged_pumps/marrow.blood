@@ -3,7 +3,7 @@ Mod {
     name: "Ranged Pumps for Marrow (unofficial)"
     description: "A configurable, redstone-controlled pump that scans down through loaded chunks, stores one liquid and outputs to adjacent fluid ports."
     authors: ["FloorIsGround"]
-    version: "0.1.1"
+    version: "0.1.2"
     license: "MIT"
     sdk: "^0.3.25"
     mc: ["26.4.1"]

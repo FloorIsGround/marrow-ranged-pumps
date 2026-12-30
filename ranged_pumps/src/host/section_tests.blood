@@ -1,0 +1,249 @@
+namespace ranged_pumps
+
+// A FULL column can be visible a frame before the requested vertical section.
+// The scalar accessor aliases missing data to valid air. The bulk accessor
+// reports the missing section explicitly or can fail to copy the cell.
+priv layer SectionGap(at: Pos, short: bool): marrow.WorldRead needs { marrow.WorldRead } {
+    fn get_block(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        if !short && at.dim == dim && at.x == x && at.y == y && at.z == z { return 0u32 }
+        marrow.WorldRead.get_block(dim, x, y, z)
+    }
+
+    fn get_blocks(dim: i32, x: i32, y: i32, z: i32, sx: u32, sy: u32, sz: u32, mut out: [u32]) -> u32 {
+        if at.dim == dim && at.x == x && at.y == y && at.z == z {
+            if short { return 0u32 }
+            out[0u64] = marrow.BLOCK_UNLOADED
+            return 1u32
+        }
+        marrow.WorldRead.get_blocks(dim, x, y, z, sx, sy, sz, mut out)
+    }
+    ..
+}
+
+priv fn tracked(at: Pos) -> bool needs { marrow.Core } {
+    let .Some(lease) = claim() else { return false }
+    defer marrow.state_release<World>(move lease)
+    lease.value.machines.find(at).is_some()
+}
+
+test "section gap at Y=200 preserves the owner, charge and tank across reload" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: 0, x: 8, y: 200, z: 8 }
+    fixture(s, a, -64)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("tankCapacity", "1000")
+        marrow.Save.cfg_set("speed", "1")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, 200, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, 199, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        let feed = request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 237i64, false)
+        assert io(s, feed) == 237i64
+        run_ticks(3u64)
+        let before = machine(a)
+        assert before.ports && before.pump.energy == 137i64 && before.pump.amount == BUCKET
+        on_chunk_unload()
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, false)
+        run_ticks(4u64)
+        marrow.sim_set_chunk_loaded(s, 0, 0, 0, true)
+        provide { SectionGap(a, false) } {
+            assert marrow.WorldRead.is_loaded(0, 0, 0)
+            assert marrow.WorldRead.get_block(0, 8, 200, 8) == 0u32
+            on_chunk_load()
+            run_ticks(1u64)
+            assert tracked(a)
+            assert machine(a).pump == before.pump && !machine(a).ports
+        }
+        run_ticks(24u64)
+        let after = machine(a)
+        assert after.id == before.id && after.pump == before.pump && after.ports
+        assert io(s, feed) == 237i64
+    }
+}
+
+test "section gap at a scan target holds the cursor and never charges a dry move" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: 0, x: 8, y: 193, z: 8 }
+    let target = Pos { dim: 0, x: 8, y: 191, z: 8 }
+    fixture(s, a, -64)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("speed", "1")
+        marrow.Save.cfg_set("energyUsagePerMove", "7")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, 193, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, 191, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        assert io(s, request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 114i64, false)) == 114i64
+        run_ticks(1u64)
+        let before = machine(a).pump
+        assert before.cursor.target(a) == target && before.energy == 107i64
+        provide { SectionGap(target, false) } {
+            run_ticks(1u64)
+            assert machine(a).pump == before
+        }
+        provide { SectionGap(target, true) } {
+            run_ticks(70u64)
+            assert machine(a).pump == before
+        }
+        run_ticks(24u64)
+        assert machine(a).pump.amount == BUCKET && machine(a).pump.energy == 0i64
+        assert marrow.WorldRead.get_block(0, 8, 191, 8) == 1u32
+    }
+}
+
+test "a short owner read rejects stale ports, survives saving and retires only on confirmed air or stone" {
+    for replacement in [0u32, 1u32] {
+        let s = marrow.sim_new()
+        defer marrow.sim_close(move s)
+        let a = Pos { dim: 0, x: 8, y: 200, z: 8 }
+        fixture(s, a, -64)
+        event_at(s, a)
+        provide { marrow.SimHost(s) } {
+            on_world_load()
+            defer on_shutdown()
+            marrow.WorldWrite.set_block(0, 8, 200, 8, 2u32)
+            on_block_place()
+            run_ticks(1u64)
+            let feed = request(a, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_IO_OP_INSERT, marrow.PORT_ENERGY_RESOURCE_HASH, 311i64, false)
+            assert io(s, feed) == 311i64
+            let before = machine(a).pump
+            provide { SectionGap(a, true) } {
+                assert marrow.WorldRead.get_block(0, 8, 200, 8) == 2u32
+                assert io(s, feed) == -1i64
+                let _ = marrow.sim_push_block_change(s, 0, 8, 200, 8, marrow.BLOCK_UNLOADED)
+                run_ticks(8u64)
+                assert machine(a).paused && !machine(a).ports && machine(a).pump == before
+                on_world_save()
+                on_shutdown()
+                on_world_load()
+                run_ticks(40u64)
+                assert machine(a).paused && machine(a).pump == before
+            }
+            let ts = marrow.server_tick_state_default()
+            ts.frozen = true
+            ts.runs_normally = false
+            marrow.sim_set_server_tick_state(s, .Some(ts))
+            run_ticks(40u64)
+            assert !machine(a).paused && !machine(a).ports && machine(a).pump == before
+            marrow.WorldWrite.set_block(0, 8, 200, 8, replacement)
+            ts.stepping = true
+            ts.runs_normally = true
+            marrow.sim_set_server_tick_state(s, .Some(ts))
+            run_ticks(1u64)
+            assert !tracked(a)
+            provide { SectionGap(a, false) } {
+                let _ = marrow.sim_push_block_change(s, 0, 8, 200, 8, 2u32)
+                let _ = marrow.sim_push_block_change(s, 0, 8, 200, 8, replacement)
+                run_ticks(1u64)
+                assert !tracked(a)
+            }
+            let .Some(lease) = claim() else {
+                assert false
+                return
+            }
+            assert lease.value.machines.queue.is_empty() && lease.value.machines.owners.is_empty()
+            assert lease.value.probes.queue.is_empty() && lease.value.probes.waiting.is_empty()
+            marrow.state_release<World>(move lease)
+        }
+    }
+}
+
+test "a partial column wakes its readable owner and keeps its missing sibling on the same probe" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: 0, x: 8, y: 200, z: 8 }
+    let b = Pos { dim: 0, x: 8, y: 152, z: 8 }
+    fixture(s, a, -64)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        marrow.Save.cfg_set("tankCapacity", "1000")
+        on_world_load()
+        defer on_shutdown()
+        for p in [a, b] {
+            event_at(s, p)
+            marrow.WorldWrite.set_block(0, p.x, p.y, p.z, 2u32)
+            marrow.WorldWrite.set_block(0, p.x, p.y - 2, p.z, 3u32)
+            on_block_place()
+        }
+        run_ticks(4u64)
+        on_chunk_unload()
+        provide { SectionGap(a, false) } {
+            on_chunk_load()
+            run_ticks(64u64)
+            assert machine(a).paused && machine(a).scan_at == 5u64 && machine(a).pump.amount == 0i64
+            assert !machine(b).paused && machine(b).ports && machine(b).pump.amount == BUCKET
+        }
+        on_chunk_load()
+        run_ticks(4u64)
+        assert machine(a).pump.amount == 0i64 && machine(a).ports
+        run_ticks(1u64)
+        assert machine(a).pump.amount == BUCKET
+    }
+}
+
+test "push waits for the receiving section even when a stale fluid endpoint remains registered" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: 0, x: 8, y: 207, z: 8 }
+    let receiver = Pos { dim: 0, x: 8, y: 208, z: 8 }
+    fixture(s, a, -64)
+    event_at(s, a)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("useEnergy", "false")
+        marrow.Save.cfg_set("tankCapacity", "1000")
+        on_world_load()
+        defer on_shutdown()
+        marrow.WorldWrite.set_block(0, 8, 207, 8, 2u32)
+        marrow.WorldWrite.set_block(0, 8, 206, 8, 3u32)
+        on_block_place()
+        run_ticks(1u64)
+        assert machine(a).pump.amount == BUCKET
+        let domain = marrow.PORT_DOMAIN_FLUID
+        assert marrow.WorldWrite.port_register(0, 8, 208, 8, prim.FACE_DOWN, domain, marrow.PORT_ACCESS_INSERT, BUCKET)
+        provide { SectionGap(receiver, false) } {
+            run_ticks(41u64)
+            assert machine(a).pump.amount == BUCKET
+            assert marrow.WorldRead.port_query_neighbor(0, 8, 207, 8, prim.FACE_UP, domain).amount == 0i64
+        }
+        run_ticks(20u64)
+        let tank = marrow.WorldRead.port_query_neighbor(0, 8, 207, 8, prim.FACE_UP, domain)
+        assert tank.amount == BUCKET && tank.resource_hash == prim.id_hash_full("minecraft:water")
+        assert machine(a).pump.amount == 0i64
+    }
+}
+
+test "a loaded conductor relays only strong power from a readable source" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let a = Pos { dim: 0, x: 8, y: 207, z: 8 }
+    let source = Pos { dim: 0, x: 9, y: 208, z: 8 }
+    fixture(s, a, -64)
+    marrow.sim_register_block_state(s, 8u32, "minecraft:lever", true, marrow.BLOCK_SIGNAL_SOURCE, 0.5f32, [])
+    let cell = marrow.RedstoneCell {
+        flags: marrow.RWE_CELL_IN_BOUNDS | marrow.RWE_CELL_CONDUCTOR,
+        power: 0u8, weak_packed: 0u32, strong_packed: 0u32,
+    }
+    marrow.sim_rwe_set_cell(s, 0, 9, 207, 8, cell)
+    provide { marrow.SimHost(s) } {
+        let bounds = marrow.WorldRead.world_info(0) ?? marrow.world_info_empty()
+        marrow.WorldWrite.set_block(0, 9, 207, 8, 1u32)
+        marrow.WorldWrite.set_block(0, 9, 208, 8, 8u32)
+        marrow.sim_set_redstone_signal(s, 0, 9, 208, 8, prim.FACE_DOWN, 15u8, 0u8)
+        assert powered(a, bounds) == .Some(false)
+        marrow.sim_set_redstone_signal(s, 0, 9, 208, 8, prim.FACE_DOWN, 15u8, 15u8)
+        assert powered(a, bounds) == .Some(true)
+        provide { SectionGap(source, false) } { assert powered(a, bounds).is_none() }
+        cell.flags = marrow.RWE_CELL_IN_BOUNDS
+        marrow.sim_rwe_set_cell(s, 0, 9, 207, 8, cell)
+        assert powered(a, bounds) == .Some(false)
+        assert marrow.sim_ticking_chunk_ticket_count(s) == 0u64
+    }
+}

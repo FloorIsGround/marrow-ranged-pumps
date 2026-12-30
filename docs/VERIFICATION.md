@@ -77,8 +77,9 @@ For disposable fleet runs, pass a configured host list as the first argument. Th
 
 | Command | Live assertion |
 | --- | --- |
-| `host/world-test.sh "$HOSTS"` | Freeze, step, redstone stop and resume, both dimension floors, water and lava, mixing protection, cauldron output and item drop. |
+| `host/world-test.sh "$HOSTS"` | Freeze, step, direct redstone, strong and weak power through stone, both dimension floors, water and lava, mixing protection, cauldron output and item drop. |
 | `host/ports-test.sh "$HOSTS"` | The live RecipeManager assembles the pump and returns both buckets. A different center ingredient fails. Another mod checks FE input, output and simulation, holds a source at 99 FE, pulls 1 then 80,999 native fluid units, and receives 101,000 by auto-push. A fresh JVM restores exactly 61,000 units and 41 FE and reaches the fourth source within one scan interval after 59 more FE. |
+| `host/sections-test.sh "$HOSTS"` | On 0.3.26, prime 16 pumps at Y=200 with distinct FE balances and one water bucket each. Require all 16 columns to disappear from the mirror, FULL heightmap and ports. Restore once running and once frozen, with a single step to reconnect. The peer logs any transient scalar-air and unloaded-section split it sees. |
 | `host/lifecycle-test.sh "$HOSTS"` | Server config, accessible and inaccessible owner chunk, registration after reload, a one-bucket tank, flowing water, a waterlogged slab, alternate replacement and placement of a fresh pump. |
 | `host/spiral-test.sh "$HOSTS"` | A peer charges a one-layer pump with one FE per move. The pump stops at 4,225 cells when the next chunk is absent. It resumes at cell 4,226 and finishes at 4,761 for range 33, with exactly six buckets. |
 | `host/burst-test.sh "$HOSTS"` | 130 simultaneously due machines, two more than a single service page can hold. All first sources change together. The next layer stays intact until tick nine. |

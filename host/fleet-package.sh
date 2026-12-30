@@ -1,6 +1,6 @@
 # Stage only explicitly requested fixtures. Leave the distributed source and
 # provider checkout unchanged. SIM_MODS names the directory containing the
-# optional provider and its matching library.
+# optional provider (and its library for split distributions).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 stage_package() {
@@ -20,7 +20,8 @@ stage_package() {
             mode_log=RANGED_PUMPS_MODE_SIM_HOST
             other_log=RANGED_PUMPS_MODE_STANDALONE
         elif [[ -n ${SIM_MODS:-} ]]; then
-            cp -R "$SIM_MODS/marrow_sim_host" "$SIM_MODS/marrow_sim_sched" "$source_dir/"
+            cp -R "$SIM_MODS/marrow_sim_host" "$source_dir/"
+            if [[ -d $SIM_MODS/marrow_sim_sched ]]; then cp -R "$SIM_MODS/marrow_sim_sched" "$source_dir/"; fi
             mode_log=RANGED_PUMPS_MODE_SIM_HOST
             other_log=RANGED_PUMPS_MODE_STANDALONE
         fi

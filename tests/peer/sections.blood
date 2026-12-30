@@ -1,0 +1,97 @@
+namespace pump_peer
+
+// A separate PortBus client in a disposable 4 x 4 chunk square. Never charge
+// on a reload, so replacing a lost machine with a new instance cannot pass.
+priv fn slot_at(x: i32, z: i32, domain: u64) -> marrow.PortSlotView needs { marrow.WorldRead } {
+    let page = [marrow.port_slot_view_empty()]
+    if marrow.WorldRead.port_slots_query(0, x, 200, z, prim.FACE_WEST, domain, 0u32, mut page) != 1u32 {
+        return marrow.port_slot_view_empty()
+    }
+    page[0u64]
+}
+
+priv fn observe_sections(mut t: Test, running: bool) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if t.sections == 5u32 { return }
+    if t.sections == 0u32 && (!running || !marrow.WorldRead.is_loaded(0, 512, 512) || !at(8200, 200, 8200, "rangedpumps:pump")) { return }
+    let .Some(pump) = marrow.WorldRead.block_state_id("rangedpumps:pump") else { return }
+    let departing = t.sections == 1u32 || t.sections == 3u32
+    if departing {
+        t.attempts += 1u32
+        if t.attempts % 10u32 != 0u32 { return }
+    }
+    let columns = 0u32
+    let full = 0u32
+    let ports = 0u32
+    let visible = 0u32
+    let intact = 0u32
+    let split = 0u32
+    for i in 0i32..16i32 {
+        let x = 8200 + (i % 4) * 16
+        let z = 8200 + (i / 4) * 16
+        let mirrored = marrow.WorldRead.is_loaded(0, x >> 4i32, z >> 4i32)
+        if departing {
+            if mirrored { columns += 1u32 }
+            if marrow.WorldRead.heightmap_y(0, marrow.HEIGHTMAP_WORLD_SURFACE, x, z).is_some() { full += 1u32 }
+            if slot_at(x, z, FE).capacity > 0i64 { ports += 1u32 }
+            continue
+        }
+        if !mirrored { continue }
+        let cell = [marrow.BLOCK_UNLOADED]
+        let n = marrow.WorldRead.get_blocks(0, x, 200, z, 1u32, 1u32, 1u32, mut cell)
+        if n != 1u32 || cell[0u64] == marrow.BLOCK_UNLOADED {
+            if n == 1u32 && marrow.WorldRead.get_block(0, x, 200, z) == 0u32 &&
+                marrow.WorldRead.heightmap_y(0, marrow.HEIGHTMAP_WORLD_SURFACE, x, z).is_some() { split += 1u32 }
+            continue
+        }
+        if cell[0u64] != pump { continue }
+        visible += 1u32
+        let e = slot_at(x, z, FE)
+        let q = slot_at(x, z, LIQ)
+        if t.sections == 4u32 && !running && !t.seen_frozen && (e.capacity > 0i64 || q.capacity > 0i64) {
+            fail_test(mut t, "port reconnected before a running step")
+            return
+        }
+        if t.sections == 0u32 && e.capacity > 0i64 && e.amount == 0i64 && q.amount == 0i64 {
+            let _ = marrow.WorldWrite.port_insert(0, x, 200, z, prim.FACE_WEST, FE, ENERGY, 0u32, 237i64 + i.to_i64(), false)
+        }
+        if e.amount == 137i64 + i.to_i64() && q.amount == VOL && q.resource_hash == prim.id_hash_full("minecraft:water") {
+            intact += 1u32
+        }
+    }
+    if split > 0u32 && !t.split {
+        marrow.Core.log(.Info, "PUMP_SECTION_SPLIT count=${split} phase=${t.sections}")
+        t.split = true
+    }
+    if departing {
+        if t.attempts == 800u32 {
+            marrow.Core.log(.Info, "PUMP_16_CHECK mirrored=${columns} full=${full} ports=${ports}")
+        }
+        if columns == 0u32 && full == 0u32 && ports == 0u32 {
+            t.attempts = 0u32
+            t.sections += 1u32
+            t.split = false
+            marrow.Core.log(.Info, "PUMP_16_ABSENT phase=${t.sections}")
+        }
+        return
+    }
+    if t.sections == 4u32 && !running && visible == 16u32 && !t.seen_frozen {
+        t.seen_frozen = true
+        marrow.Core.log(.Info, "PUMP_16_VISIBLE_FROZEN")
+    }
+    if !running && !(t.sections == 4u32 && t.seen_frozen && intact == 16u32) { return }
+    if visible == 16u32 && intact < 16u32 {
+        t.attempts += 1u32
+        if t.attempts == 40u32 { fail_test(mut t, "section phase=${t.sections} restored=${intact}/16") }
+        return
+    }
+    if intact != 16u32 { return }
+    if t.sections == 0u32 {
+        marrow.Core.log(.Info, "PUMP_16_PRIMED")
+    } else if t.sections == 2u32 {
+        marrow.Core.log(.Info, "PUMP_16_RUNNING_RESTORED")
+    } else if t.sections == 4u32 && t.seen_frozen {
+        marrow.Core.log(.Info, "PUMP_16_FROZEN_RESTORED")
+    }
+    t.attempts = 0u32
+    t.sections += 1u32
+}

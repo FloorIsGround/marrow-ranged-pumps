@@ -57,9 +57,8 @@ pub fn Readiness.cancel(mut r: Readiness, key: ChunkKey) {
 
 pub fn World.announce(mut w: World, key: ChunkKey) needs { marrow.WorldRead } {
     if !w.machines.owners.contains(key) && !w.machines.targets.contains(key) { return }
-    if marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz) {
+    if marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz) && w.loaded_chunk(key) {
         w.probes.cancel(key)
-        w.loaded_chunk(key)
     } else {
         w.probes.watch(key, true)
     }
@@ -76,13 +75,10 @@ pub fn World.poll_ready(mut w: World) needs { marrow.WorldRead } {
         let .Some(probe) = w.probes.waiting.remove(key) else { continue }
         if !w.machines.owners.contains(key) && !w.machines.targets.contains(key) { continue }
         let present = marrow.WorldRead.is_loaded(key.dim, key.cx, key.cz)
-        if present && !probe.await_absence {
-            w.loaded_chunk(key)
-        } else {
-            if !present { probe.await_absence = false }
-            probe.delay = std.num.min(KEY_PERIOD, 2u64 * probe.delay)
-            let _ = w.probes.waiting.insert(key, probe)
-            w.probes.queue.book(probe.id, now + probe.delay, key)
-        }
+        if present && !probe.await_absence && w.loaded_chunk(key) { continue }
+        if !present { probe.await_absence = false }
+        probe.delay = std.num.min(KEY_PERIOD, 2u64 * probe.delay)
+        let _ = w.probes.waiting.insert(key, probe)
+        w.probes.queue.book(probe.id, now + probe.delay, key)
     }
 }

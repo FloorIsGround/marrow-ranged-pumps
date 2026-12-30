@@ -17,7 +17,19 @@ issue 'execute in minecraft:the_nether run setblock 8 0 8 minecraft:lava'
 issue 'execute in minecraft:the_nether run setblock 8 1 8 minecraft:lava'
 issue 'execute in minecraft:the_nether run setblock 8 2 8 rangedpumps:pump'
 check 'in minecraft:the_nether if block 8 1 8 minecraft:lava' FROZEN
+# A floor lever powers its support strongly. A redstone block above a
+# second support emits only weak power and must not stop that pump.
+issue 'fill 1 198 7 12 200 9 minecraft:stone'
+for x in 2 10; do
+    issue "setblock $x 199 8 minecraft:water"
+    issue "setblock $x 200 8 rangedpumps:pump"
+done
+issue 'setblock 3 201 8 minecraft:lever[face=floor,powered=true]'
+issue 'setblock 11 201 8 minecraft:redstone_block'
 issue 'tick step 2'
+check 'if block 2 199 8 minecraft:water if block 10 199 8 minecraft:stone' CONDUCTION
+issue 'setblock 3 201 8 minecraft:air'
+issue 'setblock 2 201 8 minecraft:glass'
 check 'if block 8 -61 8 minecraft:water' REDSTONE
 check 'in minecraft:the_nether if block 8 1 8 minecraft:stone if block 8 0 8 minecraft:lava' FIRST
 issue 'setblock 8 -59 8 minecraft:air'
@@ -26,6 +38,7 @@ check 'if block 8 -61 8 minecraft:water' PHASE
 issue 'tick step 1'
 check 'if block 8 -61 8 minecraft:stone if block 8 -64 8 minecraft:water' RESUMED
 check 'in minecraft:the_nether if block 8 0 8 minecraft:stone' NETHER_FLOOR
+check 'if block 2 199 8 minecraft:stone' CONDUCTION_OFF
 issue 'tick step 8'
 issue 'tick step 8'
 issue 'tick step 8'
