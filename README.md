@@ -5,7 +5,7 @@ An unofficial port of Refined Mods’ [Ranged Pumps 1.3.0](https://www.curseforg
 <!-- release-gallery -->
 ![The pump replaced the lava source with stone and moved one bucket to the adjacent cauldron.](docs/media/transfer.png)
 
-[Download 0.1.1](https://github.com/FloorIsGround/marrow-ranged-pumps/releases/tag/v0.1.1) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.2](https://github.com/FloorIsGround/marrow-ranged-pumps/releases/tag/v0.1.2) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
@@ -17,6 +17,10 @@ The redstone block pauses the pump above a lava source. The cauldron is empty.
 </details>
 
 <!-- /release-gallery -->
+
+## Reload fix in 0.1.2
+
+Back up your world before upgrading. A pump now waits for its section and target cell to be readable, so partial loads do not erase stored resources or spend FE on an unavailable target. Redstone is sampled on demand. The old watch could keep columns resident after the last chunk ticket was removed. Restore a backup if a previous version already lost data.
 
 ## Heightmaps in 0.1.1
 

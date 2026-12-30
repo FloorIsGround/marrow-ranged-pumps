@@ -3,7 +3,7 @@
   "module": "ranged_pumps",
   "name": "Ranged Pumps",
   "id": "ranged-pumps",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "side": "both",
   "install": "Install on both client and server",
   "sdk": "^0.3.25",
@@ -22,7 +22,7 @@
   "upstream": "https://www.curseforge.com/minecraft/mc-mods/ranged-pumps/files/5508029",
   "proof": "https://github.com/refinedmods/rangedpumps/blob/58aaea64af18421613df873ea7f9e9252997fff9/LICENSE.md",
   "upstream_license": "MIT",
-  "source_commit": "b973fa6a10d54327b2f78e213795dccc670d4e59",
+  "source_commit": "5223b4737ac31cd2824f8d1c2e0116e3db2cf654",
   "shots": [
     {
       "id": "transfer",
@@ -39,7 +39,7 @@
   "authors": "Refined Mods",
   "summary": "Drain liquid sources below a pump and send the contents to a nearby tank or cauldron.",
   "use": "Place the pump above a source, supply FE and remove any redstone signal. Right-click with an empty hand to check its contents and progress.",
-  "limit": "Version 0.1.1 adds the pump to vanilla motion heightmaps. Existing columns may need a block update. Keep the pump and target loaded. The optional tick service schedules scans but never loads chunks. The gallery disables the energy requirement to isolate redstone and fluid transfer.",
+  "limit": "Version 0.1.2 protects pump state during partial chunk loads and removes the persistent redstone watch that could keep chunks in memory. Back up saves before upgrading. Previously erased contents cannot be reconstructed. Keep the pump and target loaded. The optional tick service schedules scans. The gallery disables the energy requirement to show redstone control and fluid transfer.",
   "credit": "The original MIT notice covers the three pump textures by Refined Mods.",
   "check": "With energy use disabled, the client verified a lava source and an empty cauldron before unpausing, then stone and a filled lava cauldron."
 }

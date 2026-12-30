@@ -2,11 +2,11 @@
   "layers": [
     {
       "kind": "code",
-      "file": "ranged-pumps-0.1.1.marrow",
-      "blake3": "6d77f8a594467034506d559c5c2065a300238ffd9d20c6310705b8776833c789",
-      "size": 36893,
-      "entries": 24,
-      "sha256": "658f8c7487cfccdadab3f43229dd1cedbf9d9c59bdb8ae2a53a949c7a709b3a5"
+      "file": "ranged-pumps-0.1.2.marrow",
+      "blake3": "43f63c798f251ae12c8e4bdf877a21204f616df5508f41c725b7d1fefee4b5b6",
+      "size": 40780,
+      "entries": 25,
+      "sha256": "988d7daf82603bb4839ec210449d0358b7c4a948b2de05cbfdfab32b22391689"
     },
     {
       "kind": "assets",
@@ -18,7 +18,7 @@
     }
   ],
   "gameplay_sha256": {
-    "transfer": "8e050b99273c1e1615862335f0f9963185c1652e132d1fb60d45ec9ed6c0d44a",
-    "paused": "706e44d4579529f057572158ffdd5a9f06129c295cb8fedba24624c460fa1952"
+    "transfer": "32fc79005850d57bc4d377015eecf652c31c54211a10aac3249b8831aba00b86",
+    "paused": "960fd2215140fb28764e7c6bfcccbac6f069f325ba9b182bceea9ce8743813ca"
   }
 }
